@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 
-import { api, isLoggedIn } from "@/lib/api";
+import { api } from "@/lib/api";
 
 type Theme = "light" | "dark";
 
@@ -65,7 +65,7 @@ function TrackbookSsoBootstrap({ children }: { children: React.ReactNode }) {
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-        {isLoggedIn() ? "Loading CRM…" : "Signing in with Trackbook…"}
+        Loading CRM…
       </div>
     );
   }

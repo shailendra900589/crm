@@ -327,7 +327,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
 
-        <main className="flex-1 lg:ml-64">
+        <main className="min-w-0 flex-1 lg:ml-64">
           <header
             className={cn(
               "sticky top-0 z-10 border-b px-4 py-4 shadow-sm backdrop-blur-md sm:px-6 sm:py-5 lg:px-8",
@@ -336,8 +336,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 : "border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-900/80",
             )}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:grid-cols-[minmax(0,max-content)_minmax(0,1fr)_auto]">
+              <div className="flex min-w-0 items-center gap-3">
                 <button
                   type="button"
                   aria-label={mobileOpen ? "Close menu" : "Open menu"}
@@ -364,9 +364,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     {pageTitle[titleKey] || titleKey}
                   </h1>
                 </div>
+              </div>
+              <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1">
                 <GlobalSearch />
               </div>
-              <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-2 sm:col-start-3 sm:gap-3">
                 <button
                   type="button"
                   aria-label="Toggle theme"

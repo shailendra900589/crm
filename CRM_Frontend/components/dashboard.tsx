@@ -1,5 +1,7 @@
 "use client";
 
+import { DashboardAction, DashboardHeading, DashboardSections } from "@/components/dashboard-layout";
+import { canAccessPage } from "@/lib/nav-catalog";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { DynamicForm, FormLabel, formInputCls, formTextareaCls } from "@/components/dynamic-form";
 import { hasWizardSteps } from "@/lib/form-steps";
@@ -31,7 +33,6 @@ import {
   MapPin,
   Phone,
   Send,
-  Sparkles,
   Target,
   TrendingUp,
   UserPlus,
@@ -96,7 +97,7 @@ export function DashboardView() {
   const [filters, setFilters] = useState<DashboardFilterState>(() => ({
     project: getProjectId() || undefined,
   }));
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["dashboard", filters],
     queryFn: () => api.dashboard(filters),
   });
@@ -159,11 +160,6 @@ export function DashboardView() {
         description: `Lead #${l.id}`,
       })),
     [leads]
-  );
-
-  const todayLabel = useMemo(
-    () => new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
-    []
   );
 
   // Keep filters in sync when project is switched from header / elsewhere — do NOT
@@ -414,6 +410,15 @@ export function DashboardView() {
     },
   });
 
+  if (isError && !data) {
+    return (
+      <div role="alert" className="rounded-xl border border-rose-200 bg-white p-6 dark:border-rose-900 dark:bg-slate-900">
+        <p className="font-semibold">Could not load dashboard</p>
+        <Button className="mt-3" variant="outline" onClick={() => refetch()}>Retry</Button>
+      </div>
+    );
+  }
+
   if (isLoading || !data) {
     return <DashboardSkeleton />;
   }
@@ -427,61 +432,29 @@ export function DashboardView() {
 
   return (
     <div className="mx-auto max-w-[1200px] space-y-4">
-      {/* Role-specific hero */}
-      <section
-        className={cn(
-          "relative overflow-hidden rounded-xl border p-4 text-white sm:p-5",
-          isManager && "border-emerald-800/50 bg-gradient-to-br from-emerald-900 via-teal-950 to-slate-950",
-          isTL && "border-amber-800/40 bg-gradient-to-br from-amber-800 via-orange-950 to-slate-950",
-          isBdm && "border-slate-700 bg-gradient-to-br from-blue-900 via-slate-900 to-slate-950",
-        )}
-      >
-        <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white/90">
-                <Sparkles className="h-3 w-3" />
-                {isManager ? "Manager hub" : isTL ? "TL desk" : "Field workdesk"}
-              </span>
-              <span className="rounded-full bg-black/20 px-2.5 py-1 text-[11px] font-medium text-white/80">
-                {currentProject?.name || "Project"}
-              </span>
-              {pulse && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                  Live
-                </span>
-              )}
-            </div>
-            <h2 className="text-xl font-bold tracking-tight sm:text-2xl">
-              {isManager
-                ? `Team overview, ${me?.first_name || me?.username || "Manager"}`
-                : isTL
-                  ? `Squad desk, ${me?.first_name || me?.username || "TL"}`
-                  : `Welcome back, ${me?.first_name || me?.username || "there"}`}
-            </h2>
-            <p className="mt-1 text-sm text-white/70">
-              {todayLabel}
-              {isManager
-                ? " · Monitor BDMs, follow-ups and conversion"
-                : isTL
-                  ? " · Coach the squad and close visits"
-                  : " · Fill forms and complete visits"}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2.5">
-            <QuickStatPill label="Confirmed" value={data.orders_confirmed} />
-            <QuickStatPill label="Overdue" value={data.overdue_follow_ups} warn />
-            <QuickStatPill label={isBdm ? "Forms today" : "Team forms"} value={data.forms_filled_today} />
-            {data.money_metrics?.has_money && data.money_metrics.total_pending > 0 && (
-              <QuickStatPill label="Pending ₹" value={formatINR(data.money_metrics.total_pending)} warn />
-            )}
-          </div>
-        </div>
-      </section>
+      <DashboardHeading
+        context={<>{currentProject?.name || "Project dashboard"}{pulse ? " · Live update" : ""}</>}
+        title={isManager ? "Manager dashboard" : isTL ? "Team lead dashboard" : isBdm ? "My dashboard" : "Operations dashboard"}
+        description={isSupervisor ? "Track team performance, review follow-ups and check upcoming visits." : "Review project performance and manage your daily merchant work."}
+        actions={me && <>
+          {canAccessPage(me.role, "follow-ups", me.allowed_pages) && (
+            <DashboardAction href="/follow-ups" primary>Follow-ups {(data.overdue_follow_ups ?? 0) > 0 ? `(${data.overdue_follow_ups} overdue)` : ""}</DashboardAction>
+          )}
+          {canAccessPage(me.role, "visits", me.allowed_pages) && <DashboardAction href="/visits">Visits</DashboardAction>}
+          {canAccessPage(me.role, "team", me.allowed_pages) && <DashboardAction href="/team">Team</DashboardAction>}
+        </>}
+      />
+
+      <DashboardSections sections={[
+        { id: "performance", label: "Performance" },
+        ...(isSupervisor || isBdm ? [{ id: "analytics", label: "Analytics" }] : []),
+        { id: "visit-form", label: "Visit form" },
+        { id: "activity", label: "Activity" },
+      ]} />
 
       {/* Filters */}
       <DashboardFilters
+              compact
         filters={filters}
         onChange={onFiltersChange}
         showManager={false}
@@ -492,8 +465,7 @@ export function DashboardView() {
       />
       <FilterSummaryBanner summary={data?.filter_summary} />
 
-      {/* KPI row */}
-      <section>
+      <section id="performance" className="scroll-mt-24">
         <SectionHeading
           title={
             isManager
@@ -514,6 +486,7 @@ export function DashboardView() {
         />
         <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-3">
           <MetricCard label="Total Leads" value={data.total_leads} icon={Target} variant="slate" pulse={pulse} hint="In your scope" />
+          <MetricCard label="Confirmed orders" value={data.orders_confirmed} icon={CheckCircle2} variant="emerald" pulse={pulse} />
           <MetricCard label="Companies" value={data.total_companies ?? 0} icon={Factory} variant="blue" accent="text-blue-700" pulse={pulse} />
           <MetricCard label="Products" value={data.total_products ?? 0} icon={FileText} variant="violet" accent="text-violet-700" pulse={pulse} />
           <MetricCard label="Forms Today" value={data.forms_filled_today} icon={FileText} variant="violet" accent="text-violet-700" pulse={pulse} />
@@ -551,7 +524,7 @@ export function DashboardView() {
 
       {/* Manager/TL: analytics before form; BDM: form first */}
       {(isManager || isTL) && (
-        <section>
+        <section id="analytics" className="scroll-mt-24">
           <SectionHeading title="Analytics" subtitle="Disposition and BDM leaderboard in your hierarchy" />
           <div className="mt-3 grid gap-4 lg:grid-cols-2">
             <ChartCard title="Lead Disposition" subtitle="Status distribution across pipeline">
@@ -589,7 +562,7 @@ export function DashboardView() {
 
       <div className="mx-auto grid max-w-none items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Main workdesk */}
-        <div className="min-w-0 space-y-4">
+        <div id="visit-form" className="min-w-0 space-y-4 scroll-mt-24">
           <SectionHeading
             title={isManager ? "Optional visit form" : isTL ? "Visit / onboarding form" : "Onboarding Form"}
             subtitle={
@@ -885,7 +858,7 @@ export function DashboardView() {
           )}
 
           {isBdm && (
-            <section>
+            <section id="analytics" className="scroll-mt-24">
               <SectionHeading title="Analytics" subtitle="Your disposition and confirmation trend" />
               <div className="mt-3 grid gap-4 lg:grid-cols-2">
                 <ChartCard title="Lead Disposition" subtitle="Status distribution across pipeline">
@@ -923,7 +896,7 @@ export function DashboardView() {
         </div>
 
         {/* Right sidebar — fixed width rail */}
-        <aside className="space-y-3 lg:sticky lg:top-24">
+        <aside id="activity" className="space-y-3 scroll-mt-24 lg:sticky lg:top-24" aria-label="Dashboard activity">
           <Panel title="Next Visit" icon={CalendarClock} featured>
             {data.next_visit ? (
               <button
@@ -1136,18 +1109,6 @@ function SectionDivider({ label }: { label: string }) {
     <div className="mb-4 flex items-center gap-3">
       <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{label}</span>
       <div className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
-    </div>
-  );
-}
-
-function QuickStatPill({ label, value, warn }: { label: string; value?: number | string; warn?: boolean }) {
-  return (
-    <div className={cn(
-      "rounded-2xl px-4 py-3 backdrop-blur",
-      warn ? "bg-amber-500/20 ring-1 ring-amber-400/30" : "bg-white/10 ring-1 ring-white/20"
-    )}>
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">{label}</p>
-      <p className={cn("mt-0.5 text-xl font-bold", warn ? "text-amber-200" : "text-white")}>{value ?? 0}</p>
     </div>
   );
 }

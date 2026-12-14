@@ -1,8 +1,10 @@
 "use client";
 
+import { DashboardAction, DashboardHeading, DashboardSections } from "@/components/dashboard-layout";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { Badge, Button, Skeleton } from "@/components/ui";
 import { api, type AdminFilters, type LeadVisit } from "@/lib/api";
+import { canAccessPage } from "@/lib/nav-catalog";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -15,12 +17,10 @@ import {
   ClipboardList,
   Download,
   Factory,
-  FileText,
   FolderKanban,
   History,
   IndianRupee,
   Mail,
-  Shield,
   TrendingUp,
   UserCog,
   Users,
@@ -52,6 +52,7 @@ const STATUS_LABELS: Record<string, string> = {
 const COLORS = ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"];
 
 export function AdminPanel() {
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
   const [filters, setFilters] = useState<AdminFilters>({});
   const [drillManager, setDrillManager] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -64,7 +65,7 @@ export function AdminPanel() {
     refetchInterval: 20_000,
   });
   const { data: managers } = useQuery({ queryKey: ["admin-managers"], queryFn: api.adminManagers });
-  const { data: drillData } = useQuery({
+  const { data: drillData, isError: drillError, refetch: refetchDrill } = useQuery({
     queryKey: ["manager-drill", drillManager],
     queryFn: () => api.managerDashboard(drillManager!),
     enabled: !!drillManager,
@@ -120,65 +121,24 @@ export function AdminPanel() {
 
   return (
     <div className="mx-auto max-w-[1200px] space-y-4">
-      {/* Command header */}
-      <section className="rounded-xl border border-slate-700/80 bg-[linear-gradient(135deg,#0f172a_0%,#1e293b_55%,#0f172a_100%)] p-4 sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0">
-            <div className="inline-flex items-center gap-2 rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
-              <Shield className="h-3 w-3" />
-              Admin console
-            </div>
-            <h2 className="mt-2 text-xl font-bold tracking-tight text-white sm:text-2xl">
-              Organization command center
-            </h2>
-            <p className="mt-1 max-w-xl text-xs text-slate-400 sm:text-sm">
-              Cross-project control for users, forms, managers and org KPIs.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <QuickLink href="/admin/projects" icon={FolderKanban} label="Projects" primary />
-            <QuickLink href="/admin/users" icon={UserCog} label="Users" />
-            <QuickLink href="/admin/permissions" icon={Shield} label="Roles" />
-            <QuickLink href="/admin/forms" icon={FileText} label="Forms" />
-            <QuickLink href="/admin/audit" icon={ClipboardList} label="Audit" />
-            <QuickLink href="/team" icon={Users} label="Teams" />
-            <QuickLink href="/verification" icon={CheckCircle2} label="Verify" />
-            <QuickLink href="/visits" icon={CalendarClock} label="Visits" />
-          </div>
-        </div>
+      <DashboardHeading
+        context={scopeLabel}
+        title="Organization dashboard"
+        description="Review project performance, team activity and pending work across your organization."
+        actions={<>
+          {canAccessPage("Admin", "admin.projects", me?.allowed_pages) && (<DashboardAction href="/admin/projects" primary>Projects</DashboardAction>)}
+          {canAccessPage("Admin", "admin.users", me?.allowed_pages) && (<DashboardAction href="/admin/users">Users</DashboardAction>)}
+          {canAccessPage("Admin", "admin.forms", me?.allowed_pages) && (<DashboardAction href="/admin/forms">Forms</DashboardAction>)}
+        </>}
+      />
+      {drillManager === null && <DashboardSections dark sections={[
+        { id: "org-filters", label: "Filters & exports" },
+        { id: "org-performance", label: "Performance" },
+        { id: "org-managers", label: "Managers" },
+        { id: "org-activity", label: "Activity" },
+      ]} />}
 
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-          <KpiTile href="/admin/projects" label="Projects" value={stats?.active_projects ?? "—"} loading={statsLoading} />
-          <KpiTile href="/admin/users" label="Managers" value={managers?.length ?? "—"} loading={!managers} />
-          <KpiTile href="/admin/users" label="BDMs" value={stats?.total_bdm ?? "—"} loading={statsLoading} />
-          <KpiTile href="/leads" label="Leads" value={stats?.total_leads ?? "—"} loading={statsLoading} />
-          <KpiTile href="/leads?status=order_confirmed" label="Confirmed" value={stats?.orders_confirmed ?? "—"} loading={statsLoading} accent="text-emerald-300" />
-          <KpiTile label="Conversion" value={stats ? `${stats.conversion_rate}%` : "—"} loading={statsLoading} accent="text-sky-300" />
-          {stats?.money_metrics?.has_money ? (
-            <>
-              <KpiTile
-                label="Pending ₹"
-                value={formatINR(stats.money_metrics.total_pending)}
-                loading={statsLoading}
-                accent="text-amber-300"
-              />
-              <KpiTile
-                label="Collected ₹"
-                value={formatINR(stats.money_metrics.total_collection)}
-                loading={statsLoading}
-                accent="text-emerald-300"
-              />
-            </>
-          ) : (
-            <>
-              <KpiTile href="/follow-ups" label="Follow-ups" value={stats?.follow_ups_due_today ?? "—"} loading={statsLoading} accent="text-amber-300" />
-              <KpiTile href="/leads?overdue=1" label="Overdue" value={stats?.overdue_follow_ups ?? "—"} loading={statsLoading} accent="text-rose-300" />
-            </>
-          )}
-        </div>
-      </section>
-
-      {drillManager && drillData ? (
+      {drillManager !== null ? (
         <section className="rounded-2xl border border-slate-700 bg-slate-900 p-5">
           <button
             type="button"
@@ -187,6 +147,7 @@ export function AdminPanel() {
           >
             <ArrowLeft className="h-4 w-4" /> Back to org dashboard
           </button>
+          {drillData ? <>
           <h3 className="text-lg font-bold text-white">
             {drillData.manager.first_name || drillData.manager.username}&apos;s team
           </h3>
@@ -196,14 +157,18 @@ export function AdminPanel() {
             <KpiTile label="Follow-ups today" value={drillData.stats.follow_ups_due_today} accent="text-amber-300" />
             <KpiTile label="Conversion" value={`${drillData.stats.conversion_rate}%`} accent="text-sky-300" />
           </div>
+          </> : drillError ? (
+            <div role="alert" className="text-sm text-slate-200">
+              Could not load team performance. <Button variant="outline" onClick={() => refetchDrill()}>Retry</Button>
+            </div>
+          ) : <Skeleton className="h-24 rounded-lg bg-slate-800" />}
         </section>
       ) : (
         <>
-          <section className="rounded-xl border border-slate-700 bg-slate-900/80 p-3.5 sm:p-4">
+          <section id="org-filters" className="scroll-mt-24 rounded-xl border border-slate-700 bg-slate-900/80 p-3.5 sm:p-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-100">Org scope</h3>
-                <p className="text-[11px] text-slate-500">Default: all projects — narrow when needed</p>
+                <h2 className="text-sm font-bold text-slate-100">Filters and exports</h2>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <Button
@@ -263,6 +228,7 @@ export function AdminPanel() {
             </div>
 
             <DashboardFilters
+              compact
               filters={filters}
               onChange={setFilters}
               allowAllProjects
@@ -289,7 +255,43 @@ export function AdminPanel() {
 
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
             <div className="min-w-0 space-y-4">
+              {/* KPI grid */}
+              <div id="org-performance" className="scroll-mt-24">
+              <Panel title={`${scopeLabel} metrics`} subtitle="Live KPIs for the selected org scope">
+                {statsLoading && !stats ? (
+                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
+                    {Array.from({ length: 8 }).map((_, i) => (
+                      <Skeleton key={i} className="h-16 rounded-lg bg-slate-800" />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
+                    <MetricBox href="/admin/projects" icon={Building2} label="Projects" value={stats?.total_projects ?? 0} />
+                    <MetricBox href="/admin/users" icon={UserCog} label="Managers" value={managers?.length ?? 0} />
+                    <MetricBox href="/admin/users" icon={Users} label="BDMs" value={stats?.total_bdm ?? 0} />
+                    <MetricBox href="/leads" icon={Factory} label="Companies" value={stats?.total_companies ?? 0} />
+                    <MetricBox href="/admin/projects" icon={FolderKanban} label="Products" value={stats?.total_products ?? 0} />
+                    <MetricBox href="/leads" icon={Users} label="Total leads" value={stats?.total_leads ?? 0} />
+                    <MetricBox href="/leads?status=order_confirmed" icon={CheckCircle2} label="Confirmed" value={stats?.orders_confirmed ?? 0} tone="emerald" />
+                    <MetricBox icon={TrendingUp} label="Conversion" value={`${stats?.conversion_rate ?? 0}%`} tone="sky" />
+                    <MetricBox href="/follow-ups" icon={CalendarClock} label="Follow-ups today" value={stats?.follow_ups_due_today ?? 0} tone="amber" />
+                    <MetricBox href="/leads?overdue=1" icon={ClipboardList} label="Overdue" value={stats?.overdue_follow_ups ?? 0} tone="rose" />
+                    {(stats?.money_metrics?.metrics || []).map((m) => (
+                      <MetricBox
+                        key={m.role}
+                        icon={IndianRupee}
+                        label={m.label}
+                        value={formatINR(m.total)}
+                        tone={m.role === "pending_amount" ? "amber" : m.role === "collection" ? "emerald" : "sky"}
+                      />
+                    ))}
+                  </div>
+                )}
+              </Panel>
+              </div>
+
               {/* Managers */}
+              <div id="org-managers" className="scroll-mt-24">
               <Panel title="Managers" subtitle="Drill into team performance" action={<Link href="/admin/users" className="text-xs font-semibold text-sky-300 hover:underline">Manage users</Link>}>
                 {(managers || []).length ? (
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -322,37 +324,7 @@ export function AdminPanel() {
                   <EmptyBlock text="No managers yet — create users in Admin → Users" />
                 )}
               </Panel>
-
-              {/* KPI grid */}
-              <Panel title={`${scopeLabel} metrics`} subtitle="Live KPIs for the selected org scope">
-                {statsLoading && !stats ? (
-                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
-                    {Array.from({ length: 8 }).map((_, i) => (
-                      <Skeleton key={i} className="h-16 rounded-lg bg-slate-800" />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
-                    <MetricBox href="/admin/projects" icon={Building2} label="Projects" value={stats?.total_projects ?? 0} />
-                    <MetricBox href="/leads" icon={Factory} label="Companies" value={stats?.total_companies ?? 0} />
-                    <MetricBox href="/admin/projects" icon={FolderKanban} label="Products" value={stats?.total_products ?? 0} />
-                    <MetricBox href="/leads" icon={Users} label="Total leads" value={stats?.total_leads ?? 0} />
-                    <MetricBox href="/leads?status=order_confirmed" icon={CheckCircle2} label="Confirmed" value={stats?.orders_confirmed ?? 0} tone="emerald" />
-                    <MetricBox icon={TrendingUp} label="Conversion" value={`${stats?.conversion_rate ?? 0}%`} tone="sky" />
-                    <MetricBox href="/follow-ups" icon={CalendarClock} label="Follow-ups today" value={stats?.follow_ups_due_today ?? 0} tone="amber" />
-                    <MetricBox href="/leads?overdue=1" icon={ClipboardList} label="Overdue" value={stats?.overdue_follow_ups ?? 0} tone="rose" />
-                    {(stats?.money_metrics?.metrics || []).map((m) => (
-                      <MetricBox
-                        key={m.role}
-                        icon={IndianRupee}
-                        label={m.label}
-                        value={formatINR(m.total)}
-                        tone={m.role === "pending_amount" ? "amber" : m.role === "collection" ? "emerald" : "sky"}
-                      />
-                    ))}
-                  </div>
-                )}
-              </Panel>
+              </div>
 
               <div className={cn("grid gap-4", projectChart.length && disposition.length ? "md:grid-cols-2" : "")}>
                 {!!projectChart.length && (
@@ -470,7 +442,7 @@ export function AdminPanel() {
             </div>
 
             {/* Fixed-width activity rail — never stretches full screen */}
-            <aside className="space-y-3 lg:sticky lg:top-24">
+            <aside id="org-activity" className="space-y-3 scroll-mt-24 lg:sticky lg:top-24" aria-label="Organization activity">
               <Link
                 href="/visits"
                 className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900 p-3 transition hover:border-sky-500/40 hover:bg-slate-900/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
@@ -580,33 +552,6 @@ export function AdminPanel() {
         </>
       )}
     </div>
-  );
-}
-
-function QuickLink({
-  href,
-  icon: Icon,
-  label,
-  primary,
-}: {
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  primary?: boolean;
-}) {
-  return (
-    <Link
-      href={href}
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition",
-        primary
-          ? "bg-sky-500 text-slate-950 hover:bg-sky-400"
-          : "border border-slate-600 bg-slate-950/40 text-slate-200 hover:border-sky-500/40 hover:bg-slate-900",
-      )}
-    >
-      <Icon className="h-3 w-3" />
-      {label}
-    </Link>
   );
 }
 

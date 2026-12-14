@@ -1,5 +1,7 @@
 "use client";
 
+import { DashboardAction, DashboardHeading } from "@/components/dashboard-layout";
+
 import { Badge, Button, Input } from "@/components/ui";
 import { api, fileUrl, type Organization, type PlatformSummary } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -17,7 +19,6 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
-import Link from "next/link";
 import { useMemo, useState } from "react";
 
 type StatusFilter = "all" | Organization["status"];
@@ -341,33 +342,17 @@ export function OrganizationsAdminView() {
 
   return (
     <div className="mx-auto max-w-[1200px] space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 p-4 text-white sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-300">Super Admin</p>
-            <h1 className="mt-1 text-xl font-bold sm:text-2xl">Platform dashboard</h1>
-            <p className="mt-1 max-w-xl text-xs text-slate-300 sm:text-sm">
-              Manage every tenant — packages, modules, 15-day trial, payment unlock, HRMS sync.
-            </p>
-          </div>
-          {isSuper && (
-            <div className="flex flex-wrap gap-2">
-              <Link
-                href="/admin/packages"
-                className="inline-flex h-9 items-center rounded-lg border border-white/20 bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/15"
-              >
-                Packages
-              </Link>
-              <Button
-                className="h-9 gap-1.5 bg-white text-slate-900 hover:bg-slate-100"
-                onClick={() => setShowCreate(true)}
-              >
-                <Plus className="h-4 w-4" /> Add company
-              </Button>
-            </div>
-          )}
-        </div>
-      </div>
+      <DashboardHeading
+        context="Super Admin"
+        title="Platform dashboard"
+        description="Review company access, subscriptions and approvals across the platform."
+        actions={<>
+          <DashboardAction href="/admin/packages">Packages</DashboardAction>
+          <Button className="min-h-10 gap-2 bg-teal-200 text-teal-950 hover:bg-white" onClick={() => setShowCreate(true)}>
+            <Plus className="h-4 w-4" /> Add company
+          </Button>
+        </>}
+      />
 
       {isSuper && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -385,6 +370,7 @@ export function OrganizationsAdminView() {
         </div>
       )}
 
+      <h2 className="text-lg font-bold text-white">Company directory</h2>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap gap-1.5">
           {STATUS_FILTERS.map((f) => {
@@ -398,6 +384,7 @@ export function OrganizationsAdminView() {
                 key={f.key}
                 type="button"
                 onClick={() => setFilter(f.key)}
+                aria-pressed={active}
                 className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                   active
                     ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
@@ -414,6 +401,7 @@ export function OrganizationsAdminView() {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <Input
             className="h-9 pl-8 text-sm"
+            aria-label="Search companies"
             placeholder="Search company…"
             value={q}
             onChange={(e) => setQ(e.target.value)}

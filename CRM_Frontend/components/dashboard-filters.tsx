@@ -2,8 +2,9 @@
 
 import { Button, Input } from "@/components/ui";
 import type { AdminFilters, FilterSummary } from "@/lib/api";
+import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
-import { Filter, X } from "lucide-react";
+import { ChevronDown, Filter, X } from "lucide-react";
 
 type Option = { id: number; name: string; extra?: string };
 
@@ -17,6 +18,7 @@ export function DashboardFilters({
   showManager = true,
   allowAllProjects = false,
   className,
+  compact = false,
 }: {
   filters: AdminFilters;
   onChange: (filters: AdminFilters) => void;
@@ -28,7 +30,10 @@ export function DashboardFilters({
   /** Admin-only: allow clearing project to aggregate all. Hierarchy users stay project-scoped. */
   allowAllProjects?: boolean;
   className?: string;
+  compact?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const filterPanelId = useId();
   const activeCount = [
     filters.project,
     filters.product,
@@ -69,10 +74,10 @@ export function DashboardFilters({
           </div>
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {allowAllProjects ? "Org scope" : "Using Filters"}
+              Dashboard filters
             </h3>
             <p className="text-xs text-slate-500">
-              {allowAllProjects ? "Default: all projects — narrow when needed" : "Project-wise companies & products KPIs"}
+              Choose the data shown on this page.
             </p>
           </div>
           {activeCount > 0 && (
@@ -88,7 +93,7 @@ export function DashboardFilters({
         )}
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div className={cn("grid gap-3", compact ? "items-end sm:grid-cols-[minmax(0,20rem)_auto] sm:justify-start" : "sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6")}>
         <FilterSelect
           label="Project"
           value={filters.project || ""}
@@ -97,6 +102,15 @@ export function DashboardFilters({
           allValue={allowAllProjects ? "" : undefined}
           placeholder={allowAllProjects ? undefined : "Select project"}
         />
+        {compact && (
+          <Button type="button" variant="outline" className="h-11 gap-2" onClick={() => setExpanded((open) => !open)}
+            aria-expanded={expanded} aria-controls={filterPanelId}>
+            {expanded ? "Fewer filters" : "More filters"} <ChevronDown className={cn("h-4 w-4", expanded && "rotate-180")} />
+          </Button>
+        )}
+        <div id={filterPanelId} hidden={compact && !expanded}
+          className={cn(compact ? "sm:col-span-full" : "contents", compact && !expanded && "hidden")}>
+          <div className={cn(compact ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5" : "contents")}>
         <FilterSelect
           label="Product"
           value={filters.product || ""}
@@ -123,11 +137,13 @@ export function DashboardFilters({
         )}
         <div>
           <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">From</label>
-          <Input type="date" value={filters.from || ""} onChange={(e) => set({ from: e.target.value })} />
+          <Input aria-label="From date" type="date" value={filters.from || ""} onChange={(e) => set({ from: e.target.value })} />
         </div>
         <div>
           <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">To</label>
-          <Input type="date" value={filters.to || ""} onChange={(e) => set({ to: e.target.value })} />
+          <Input aria-label="To date" type="date" value={filters.to || ""} onChange={(e) => set({ to: e.target.value })} />
+        </div>
+          </div>
         </div>
       </div>
     </div>
@@ -155,6 +171,7 @@ function FilterSelect({
     <div>
       <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</label>
       <select
+        aria-label={label}
         disabled={disabled}
         className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-indigo-900/40 dark:disabled:bg-slate-800"
         value={value}
