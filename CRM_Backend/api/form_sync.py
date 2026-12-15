@@ -7,7 +7,7 @@ import re
 from django.utils import timezone
 from django.utils.text import slugify
 
-from .models import CustomForm, FormSubmission, Lead, LeadDocument
+from .models import CustomForm, FormSubmission, FormSubmissionHistory, Lead, LeadDocument
 
 # Only exact demo seed patterns — never wipe real BDM answers
 _SEED_GST_RE = re.compile(r"^GST\d{1,4}000$", re.I)
@@ -214,7 +214,8 @@ def prune_inactive_option_captures(schema, answers: dict) -> dict:
 def merge_form_answers(lead: Lead, answers: dict | None, form: CustomForm | None = None) -> dict:
     """Merge incoming answers with existing custom_data; preserve prior file URLs; drop seed junk only."""
     form = form or project_form_for_lead(lead)
-    schema = (form.schema if form else None) or []
+    raw_schema = (form.schema if form else None) or []
+    schema: list[dict] = [f for f in raw_schema if isinstance(f, dict)] if isinstance(raw_schema, list) else []
     schema_ids = {f.get("field_id") for f in schema if f.get("field_id")}
 
     incoming = _normalize_answers_to_field_ids(answers, schema)
@@ -328,11 +329,15 @@ def sync_lead_form_data(
     bump_submitted_at: bool = True,
     ensure_verification: bool = True,
     mark_docs_pending: bool = True,
+    preserve_submitter: bool = False,
+    action: str = FormSubmissionHistory.Action.SUBMITTED,
+    meta: dict | None = None,
 ) -> FormSubmission | None:
     """
-    Persist form answers end-to-end:
+    Persist form answers end-to-end without losing who originally submitted & when:
       Lead.custom_data ← merged answers
-      FormSubmission ← update_or_create (same answers)
+      FormSubmission ← create or update while preserving first_submitted_* (and submitted_* on admin/ops edits)
+      FormSubmissionHistory ← append-only audit snapshot
       VerificationWork ← open/update queue item
     """
     form = form or project_form_for_lead(lead)
@@ -342,25 +347,67 @@ def sync_lead_form_data(
             lead.save(update_fields=["custom_data", "updated_at"])
         return None
 
-    merged = merge_form_answers(lead, answers if answers is not None else (lead.custom_data or {}), form)
+    old_answers = dict(lead.custom_data or {}) if isinstance(lead.custom_data, dict) else {}
+    merged = merge_form_answers(lead, answers if answers is not None else old_answers, form)
     lead.custom_data = merged
     lead.save(update_fields=["custom_data", "updated_at"])
 
-    defaults = {
-        "answers": merged,
-        "submitted_by": actor or getattr(lead, "bdm", None),
-    }
-    if bump_submitted_at:
-        defaults["submitted_at"] = timezone.now()
+    effective_actor = actor or getattr(lead, "bdm", None)
+    now = timezone.now()
+    existing = FormSubmission.objects.filter(lead=lead, custom_form=form).first()
 
-    sub, _ = FormSubmission.objects.update_or_create(
-        lead=lead,
-        custom_form=form,
-        defaults=defaults,
-    )
+    if existing is None:
+        sub = FormSubmission.objects.create(
+            lead=lead,
+            custom_form=form,
+            submitted_by=effective_actor,
+            first_submitted_by=effective_actor,
+            last_updated_by=effective_actor,
+            answers=merged,
+            submitted_at=now,
+            first_submitted_at=now,
+        )
+        created = True
+    else:
+        created = False
+        sub = existing
+        prev_answers = dict(existing.answers or {}) if isinstance(existing.answers, dict) else None
+        sub.answers = merged
+        update_fields = ["answers"]
+        if not sub.first_submitted_by_id and (sub.submitted_by_id or effective_actor):
+            sub.first_submitted_by = sub.submitted_by or effective_actor
+            update_fields.append("first_submitted_by")
+        if not sub.first_submitted_at and sub.submitted_at:
+            sub.first_submitted_at = sub.submitted_at
+            update_fields.append("first_submitted_at")
+        if effective_actor:
+            sub.last_updated_by = effective_actor
+            update_fields.append("last_updated_by")
+        if not preserve_submitter:
+            if effective_actor and sub.submitted_by_id != getattr(effective_actor, "id", None):
+                sub.submitted_by = effective_actor
+                update_fields.append("submitted_by")
+            if bump_submitted_at:
+                sub.submitted_at = now
+                update_fields.append("submitted_at")
+        sub.save(update_fields=update_fields)
+
+    answers_changed = True if created else (merged != prev_answers)
+    if created or action == FormSubmissionHistory.Action.SUBMITTED or answers_changed:
+        FormSubmissionHistory.objects.create(
+            submission=sub,
+            lead=lead,
+            custom_form=form,
+            submitted_by=effective_actor,
+            action=action,
+            answers=merged,
+            submitted_at=now,
+            meta=meta or {},
+        )
 
     if mark_docs_pending:
-        schema = form.schema or []
+        raw_schema = (form.schema if form else None) or []
+        schema: list[dict] = [f for f in raw_schema if isinstance(f, dict)] if isinstance(raw_schema, list) else []
         has_files = any(f.get("type") == "file" and merged.get(f.get("field_id")) for f in schema)
         doc, _ = LeadDocument.objects.get_or_create(lead=lead)
         if has_files or doc.gst_file or doc.pan_file or doc.cheque_file:
@@ -371,6 +418,6 @@ def sync_lead_form_data(
     if ensure_verification:
         from .workflow_views import ensure_verification_work_for_submission
 
-        ensure_verification_work_for_submission(lead, sub, actor=actor)
+        ensure_verification_work_for_submission(lead, sub, actor=effective_actor)
 
     return sub

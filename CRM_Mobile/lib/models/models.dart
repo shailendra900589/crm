@@ -183,6 +183,33 @@ class CustomFormModel {
       );
 }
 
+class FormSubmissionHistoryItem {
+  FormSubmissionHistoryItem({
+    required this.id,
+    required this.action,
+    this.actionDisplay = '',
+    this.submittedByName,
+    this.submittedAt = '',
+    this.answerCount = 0,
+  });
+
+  final int id;
+  final String action;
+  final String actionDisplay;
+  final String? submittedByName;
+  final String submittedAt;
+  final int answerCount;
+
+  factory FormSubmissionHistoryItem.fromJson(Map<String, dynamic> j) => FormSubmissionHistoryItem(
+        id: j['id'] as int? ?? 0,
+        action: j['action'] as String? ?? 'submitted',
+        actionDisplay: j['action_display'] as String? ?? j['action'] as String? ?? 'Submitted',
+        submittedByName: j['submitted_by_name'] as String?,
+        submittedAt: j['submitted_at'] as String? ?? '',
+        answerCount: (j['answer_count'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class LeadItem {
   LeadItem({
     required this.id,
@@ -201,6 +228,13 @@ class LeadItem {
     this.customData = const {},
     this.project,
     this.projectName,
+    this.submittedByName,
+    this.submittedAt,
+    this.firstSubmittedByName,
+    this.firstSubmittedAt,
+    this.lastUpdatedByName,
+    this.submissionCount = 0,
+    this.submissionHistory = const [],
   });
 
   final int id;
@@ -219,6 +253,13 @@ class LeadItem {
   final Map<String, dynamic> customData;
   final int? project;
   final String? projectName;
+  final String? submittedByName;
+  final String? submittedAt;
+  final String? firstSubmittedByName;
+  final String? firstSubmittedAt;
+  final String? lastUpdatedByName;
+  final int submissionCount;
+  final List<FormSubmissionHistoryItem> submissionHistory;
 
   static const statusOptions = <MapEntry<String, String>>[
     MapEntry('interested', 'Interested'),
@@ -245,6 +286,17 @@ class LeadItem {
         customData: Map<String, dynamic>.from(j['custom_data'] as Map? ?? {}),
         project: j['project'] as int?,
         projectName: j['project_name'] as String?,
+        submittedByName: j['submitted_by_name'] as String?,
+        submittedAt: j['submitted_at'] as String?,
+        firstSubmittedByName: j['first_submitted_by_name'] as String?,
+        firstSubmittedAt: j['first_submitted_at'] as String?,
+        lastUpdatedByName: j['last_updated_by_name'] as String?,
+        submissionCount: (j['submission_count'] as num?)?.toInt() ?? 0,
+        submissionHistory: (j['submission_history'] as List?)
+                ?.whereType<Map>()
+                .map((e) => FormSubmissionHistoryItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
       );
 }
 
@@ -416,4 +468,231 @@ class DashboardData {
           const [],
     );
   }
+}
+
+class LeadWorkspace {
+  LeadWorkspace({
+    required this.lead,
+    this.customForm,
+    this.submissionHistory = const [],
+    this.activity = const [],
+    this.products = const [],
+    this.verificationStatus,
+    this.verificationStatusDisplay,
+    this.assignedToName,
+  });
+
+  final LeadItem lead;
+  final CustomFormModel? customForm;
+  final List<FormSubmissionHistoryItem> submissionHistory;
+  final List<ActivityEvent> activity;
+  final List<ProductItem> products;
+  final String? verificationStatus;
+  final String? verificationStatusDisplay;
+  final String? assignedToName;
+
+  factory LeadWorkspace.fromJson(Map<String, dynamic> j) {
+    final vw = j['verification_work'] is Map ? Map<String, dynamic>.from(j['verification_work'] as Map) : null;
+    return LeadWorkspace(
+      lead: LeadItem.fromJson(Map<String, dynamic>.from(j['lead'] as Map)),
+      customForm: j['custom_form'] is Map
+          ? CustomFormModel.fromJson(Map<String, dynamic>.from(j['custom_form'] as Map))
+          : null,
+      submissionHistory: (j['submission_history'] as List?)
+              ?.whereType<Map>()
+              .map((e) => FormSubmissionHistoryItem.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
+      activity: (j['activity'] as List?)
+              ?.whereType<Map>()
+              .map((e) => ActivityEvent.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
+      products: (j['products'] as List?)
+              ?.whereType<Map>()
+              .map((e) => ProductItem.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
+      verificationStatus: vw?['status'] as String?,
+      verificationStatusDisplay: vw?['status_display'] as String?,
+      assignedToName: vw?['assigned_to_name'] as String?,
+    );
+  }
+}
+
+class TeamOption {
+  TeamOption({
+    required this.id,
+    required this.name,
+    this.project,
+    this.members = const [],
+  });
+
+  final int id;
+  final String name;
+  final int? project;
+  final List<int> members;
+
+  factory TeamOption.fromJson(Map<String, dynamic> j) => TeamOption(
+        id: j['id'] as int,
+        name: j['name'] as String? ?? 'Team',
+        project: j['project'] as int?,
+        members: (j['members'] as List?)?.map((e) => (e as num).toInt()).toList() ?? const [],
+      );
+}
+
+class BdmOption {
+  BdmOption({
+    required this.id,
+    required this.name,
+    this.username = '',
+    this.role = '',
+  });
+
+  final int id;
+  final String name;
+  final String username;
+  final String role;
+
+  factory BdmOption.fromJson(Map<String, dynamic> j) => BdmOption(
+        id: j['id'] as int,
+        name: j['name'] as String? ?? j['username'] as String? ?? 'User',
+        username: j['username'] as String? ?? '',
+        role: j['role'] as String? ?? '',
+      );
+}
+
+class CrmFilterState {
+  const CrmFilterState({
+    this.q = '',
+    this.status = '',
+    this.teamId,
+    this.bdmId,
+    this.range = '',
+    this.dateFrom = '',
+    this.dateTo = '',
+    this.dateField = 'submitted',
+    this.overdueOnly = false,
+  });
+
+  final String q;
+  final String status;
+  final int? teamId;
+  final int? bdmId;
+  final String range;
+  final String dateFrom;
+  final String dateTo;
+  final String dateField;
+  final bool overdueOnly;
+
+  bool get hasAny =>
+      q.isNotEmpty ||
+      status.isNotEmpty ||
+      teamId != null ||
+      bdmId != null ||
+      range.isNotEmpty ||
+      dateFrom.isNotEmpty ||
+      dateTo.isNotEmpty ||
+      overdueOnly;
+
+  CrmFilterState copyWith({
+    String? q,
+    String? status,
+    int? teamId,
+    bool clearTeam = false,
+    int? bdmId,
+    bool clearBdm = false,
+    String? range,
+    String? dateFrom,
+    String? dateTo,
+    String? dateField,
+    bool? overdueOnly,
+  }) {
+    return CrmFilterState(
+      q: q ?? this.q,
+      status: status ?? this.status,
+      teamId: clearTeam ? null : (teamId ?? this.teamId),
+      bdmId: clearBdm ? null : (bdmId ?? this.bdmId),
+      range: range ?? this.range,
+      dateFrom: dateFrom ?? this.dateFrom,
+      dateTo: dateTo ?? this.dateTo,
+      dateField: dateField ?? this.dateField,
+      overdueOnly: overdueOnly ?? this.overdueOnly,
+    );
+  }
+
+  Map<String, dynamic> toQuery({int? projectId}) {
+    final map = <String, dynamic>{};
+    if (projectId != null) map['project'] = projectId;
+    if (q.trim().isNotEmpty) map['q'] = q.trim();
+    if (status.isNotEmpty) map['status'] = status;
+    if (teamId != null) map['team'] = teamId;
+    if (bdmId != null) map['bdm'] = bdmId;
+    if (overdueOnly) map['overdue'] = '1';
+    if (range.isNotEmpty) map['range'] = range;
+    if (dateFrom.isNotEmpty) map['from'] = dateFrom;
+    if (dateTo.isNotEmpty) map['to'] = dateTo;
+    if (range.isNotEmpty || dateFrom.isNotEmpty || dateTo.isNotEmpty) {
+      map['date_field'] = dateField;
+    }
+    return map;
+  }
+}
+
+class MobileWorkspaceData {
+  MobileWorkspaceData({
+    required this.projects,
+    this.activeProjectId,
+    required this.dashboard,
+    this.customForm,
+    this.products = const [],
+    this.teams = const [],
+    this.bdms = const [],
+    this.leads = const [],
+    this.unreadNotifications = 0,
+  });
+
+  final List<ProjectItem> projects;
+  final int? activeProjectId;
+  final DashboardData dashboard;
+  final CustomFormModel? customForm;
+  final List<ProductItem> products;
+  final List<TeamOption> teams;
+  final List<BdmOption> bdms;
+  final List<LeadItem> leads;
+  final int unreadNotifications;
+
+  factory MobileWorkspaceData.fromJson(Map<String, dynamic> j) => MobileWorkspaceData(
+        projects: (j['projects'] as List?)
+                ?.whereType<Map>()
+                .map((e) => ProjectItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        activeProjectId: j['active_project_id'] as int?,
+        dashboard: DashboardData.fromJson(Map<String, dynamic>.from(j['dashboard'] as Map? ?? {})),
+        customForm: j['custom_form'] is Map
+            ? CustomFormModel.fromJson(Map<String, dynamic>.from(j['custom_form'] as Map))
+            : null,
+        products: (j['products'] as List?)
+                ?.whereType<Map>()
+                .map((e) => ProductItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        teams: (j['teams'] as List?)
+                ?.whereType<Map>()
+                .map((e) => TeamOption.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        bdms: (j['bdms'] as List?)
+                ?.whereType<Map>()
+                .map((e) => BdmOption.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        leads: (j['leads'] as List?)
+                ?.whereType<Map>()
+                .map((e) => LeadItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        unreadNotifications: (j['unread_notifications'] as num?)?.toInt() ?? 0,
+      );
 }

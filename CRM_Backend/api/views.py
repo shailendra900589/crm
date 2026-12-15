@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import os
 
 from django.contrib.auth import get_user_model
@@ -11,16 +11,34 @@ from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import BulkUploadJob, CustomForm, FormSubmission, Lead, LeadDocument, LeadVisit, Merchant, Notification, Product, Project, SalesTarget, Team
+from .models import (
+    BulkUploadJob,
+    CustomForm,
+    FormSubmission,
+    FormSubmissionHistory,
+    Lead,
+    LeadDocument,
+    LeadVisit,
+    Merchant,
+    Notification,
+    Product,
+    Project,
+    SalesTarget,
+    Team,
+    VerificationWork,
+)
 from .permissions import (
+    build_me_payload,
     can_assign_visits,
     can_deactivate_user,
+    can_delete_leads,
+    can_manage_merchants,
     can_manage_team,
     can_manage_team_members,
     can_manage_user,
@@ -49,6 +67,7 @@ from .permissions import (
 from .serializers import (
     BulkUploadJobSerializer,
     CustomFormSerializer,
+    FormSubmissionHistorySerializer,
     FormSubmissionSerializer,
     LeadCreateSerializer,
     LeadDocumentSerializer,
@@ -64,10 +83,50 @@ from .serializers import (
     UserCreateSerializer,
     UserSerializer,
     UserUpdateSerializer,
+    VerificationWorkSerializer,
 )
 from .tasks import generate_bulk_template, process_bulk_upload
 
 User = get_user_model()
+
+
+def _parse_int(value, name: str):
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValidationError({name: f"Invalid integer value for '{name}'."})
+
+
+def _parse_date(value, name: str):
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValidationError({name: f"'{name}' must be in YYYY-MM-DD format."})
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _apply_local_date_range(qs, field: str, d_from: date | None, d_to: date | None):
+    """Filter a DateTimeField cleanly against Asia/Kolkata local calendar dates."""
+    tz = timezone.get_current_timezone()
+    if d_from is not None:
+        start = timezone.make_aware(datetime.combine(d_from, time.min), tz)
+        qs = qs.filter(**{f"{field}__gte": start})
+    if d_to is not None:
+        end_excl = timezone.make_aware(datetime.combine(d_to + timedelta(days=1), time.min), tz)
+        qs = qs.filter(**{f"{field}__lt": end_excl})
+    return qs
+
 
 def filter_by_project(request, qs, *, field="project_id"):
     """
@@ -83,108 +142,268 @@ def filter_by_project(request, qs, *, field="project_id"):
 
     project_id = request.query_params.get("project")
     if project_id:
-        try:
-            pid = int(project_id)
-        except (TypeError, ValueError):
-            return qs.none()
+        pid = _parse_int(project_id, "project")
         if allowed is not None and pid not in allowed:
             return qs.none()
         qs = qs.filter(**{field: pid})
     return qs
 
 
-def admin_filter_leads(request, qs):
-    """Apply dashboard filters; always start from org-scoped qs (caller should use leads_for_user)."""
+_RANGE_PRESETS = {"today", "yesterday", "7d", "week", "30d", "this_month", "month", "last_month"}
+
+
+def _resolve_date_window(request):
+    """Parse explicit date params or named presets into calendar date bounds."""
+    today = timezone.localdate()
+    date_from = _parse_date(request.query_params.get("from"), "from")
+    date_to = _parse_date(request.query_params.get("to"), "to")
+    sub_from = _parse_date(request.query_params.get("submitted_from"), "submitted_from")
+    sub_to = _parse_date(request.query_params.get("submitted_to"), "submitted_to")
+    date_field = (request.query_params.get("date_field") or "created").strip().lower()
+    if date_field not in ("created", "submitted", "updated", "follow_up"):
+        date_field = "created"
+    rng = (request.query_params.get("range") or "").strip().lower()
+    if rng in _RANGE_PRESETS and date_from is None and date_to is None:
+        if rng == "today":
+            date_from = date_to = today
+        elif rng == "yesterday":
+            date_from = date_to = today - timedelta(days=1)
+        elif rng in ("7d", "week"):
+            date_from, date_to = today - timedelta(days=6), today
+        elif rng == "30d":
+            date_from, date_to = today - timedelta(days=29), today
+        elif rng in ("this_month", "month"):
+            date_from, date_to = today.replace(day=1), today
+        elif rng == "last_month":
+            first_this = today.replace(day=1)
+            date_to = first_this - timedelta(days=1)
+            date_from = date_to.replace(day=1)
+    return {
+        "from": date_from,
+        "to": date_to,
+        "submitted_from": sub_from,
+        "submitted_to": sub_to,
+        "date_field": date_field,
+        "range": rng if rng in _RANGE_PRESETS else "",
+    }
+
+
+def _resolve_team_scope(user, team_id: int):
+    """Return (team, member_ids) if visible to caller, else (None, None)."""
+    team = (
+        teams_for_user(user)
+        .filter(id=team_id)
+        .select_related("project")
+        .prefetch_related("members")
+        .first()
+    )
+    if not team:
+        return None, None
+    return team, list(team.members.values_list("id", flat=True))
+
+
+def _resolve_manager_scope(user, manager_id: int):
+    """Return (manager, descendant_and_self_ids) if visible to caller, else (None, set())."""
+    from .permissions import get_descendant_ids as _desc
+
+    mgr = User.objects.filter(id=manager_id).first()
+    if not mgr:
+        return None, set()
+    if not is_superadmin(user):
+        if not user.organization_id or mgr.organization_id != user.organization_id:
+            return None, set()
+        if not is_admin(user) and mgr.id != user.id and mgr.id not in _desc(user):
+            return None, set()
+    ids = _desc(mgr)
+    ids.add(mgr.id)
+    return mgr, ids
+
+
+def _resolve_bdm_scope(user, bdm_id: int):
+    """Return bdm user if visible to caller, else None."""
+    from .permissions import get_descendant_ids as _desc
+
+    bdm = User.objects.filter(id=bdm_id).first()
+    if not bdm:
+        return None
+    if not is_superadmin(user):
+        if not user.organization_id or bdm.organization_id != user.organization_id:
+            return None
+        if not is_admin(user) and bdm.id != user.id and bdm.id not in _desc(user):
+            return None
+    return bdm
+
+
+def _build_filter_summary(request, user):
+    win = _resolve_date_window(request)
+    pid = _parse_int(request.query_params.get("project"), "project")
+    product_id = _parse_int(request.query_params.get("product"), "product")
+    company_id = _parse_int(request.query_params.get("company"), "company")
+    manager_id = _parse_int(request.query_params.get("manager"), "manager")
+    team_id = _parse_int(request.query_params.get("team"), "team")
+    bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+    submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
+    status_val = (request.query_params.get("status") or "").strip() or None
+    q = (request.query_params.get("q") or "").strip() or None
+
+    project_name = (
+        projects_for_user(user).filter(id=pid).values_list("name", flat=True).first() if pid else None
+    )
+    team_obj, _ = _resolve_team_scope(user, team_id) if team_id else (None, None)
+    mgr_obj, _ = _resolve_manager_scope(user, manager_id) if manager_id else (None, set())
+    bdm_obj = _resolve_bdm_scope(user, bdm_id) if bdm_id else None
+    sub_user = (
+        User.objects.filter(id=submitted_by_id).first()
+        if submitted_by_id
+        else None
+    )
+    if sub_user and not is_superadmin(user) and sub_user.organization_id != getattr(user, "organization_id", None):
+        sub_user = None
+
+    return {
+        "project_id": pid,
+        "project_name": project_name,
+        "product_id": product_id,
+        "company_id": company_id,
+        "manager_id": manager_id,
+        "manager_name": (mgr_obj.get_full_name() or mgr_obj.username) if mgr_obj else None,
+        "team_id": team_id,
+        "team_name": team_obj.name if team_obj else None,
+        "bdm_id": bdm_id,
+        "bdm_name": (bdm_obj.get_full_name() or bdm_obj.username) if bdm_obj else None,
+        "submitted_by": submitted_by_id,
+        "submitted_by_name": (sub_user.get_full_name() or sub_user.username) if sub_user else None,
+        "status": status_val,
+        "date_field": win["date_field"],
+        "range": win["range"] or None,
+        "from": win["from"].isoformat() if win["from"] else None,
+        "to": win["to"].isoformat() if win["to"] else None,
+        "q": q,
+    }
+
+
+def _apply_lead_filters(request, qs, *, enforce_org_admin: bool = False, allow_q: bool = True):
+    """Unified filter pipeline for leads, dashboards, reports, and exports."""
     qs = filter_by_project(request, qs)
-    # Extra hard clamp for company Admin (defense in depth)
-    if is_company_admin(request.user):
+    if enforce_org_admin and is_company_admin(request.user):
         oid = getattr(request.user, "organization_id", None)
         if not oid:
             return qs.none()
         qs = qs.filter(project__organization_id=oid)
-    manager_id = request.query_params.get("manager")
-    team_id = request.query_params.get("team")
-    product_id = request.query_params.get("product")
-    company_id = request.query_params.get("company")
-    date_from = request.query_params.get("from")
-    date_to = request.query_params.get("to")
-    if manager_id:
-        from .permissions import get_descendant_ids
-        try:
-            manager = User.objects.get(id=manager_id)
-        except User.DoesNotExist:
-            return qs.none()
-        if is_company_admin(request.user) and request.user.organization_id:
-            if manager.organization_id != request.user.organization_id:
-                return qs.none()
-        ids = get_descendant_ids(manager)
-        ids.add(int(manager_id))
-        qs = qs.filter(bdm_id__in=ids)
-    if team_id:
-        team = Team.objects.filter(id=team_id).prefetch_related("members").first()
-        if team:
-            if is_company_admin(request.user) and request.user.organization_id:
-                if getattr(team.project, "organization_id", None) != request.user.organization_id:
-                    return qs.none()
-            member_ids = list(team.members.values_list("id", flat=True))
-            qs = qs.filter(bdm_id__in=member_ids)
+
+    today = timezone.localdate()
+    status_filter = (request.query_params.get("status") or "").strip()
+    if status_filter:
+        statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
+        if len(statuses) == 1:
+            qs = qs.filter(status=statuses[0])
+        elif statuses:
+            qs = qs.filter(status__in=statuses)
+    if _truthy(request.query_params.get("overdue")):
+        qs = qs.filter(follow_up_date__lt=today).exclude(
+            status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
+        )
+    if _truthy(request.query_params.get("due_today")):
+        qs = qs.filter(follow_up_date=today).exclude(
+            status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
+        )
+
+    product_id = _parse_int(request.query_params.get("product"), "product")
+    company_id = _parse_int(request.query_params.get("company"), "company")
+    manager_id = _parse_int(request.query_params.get("manager"), "manager")
+    team_id = _parse_int(request.query_params.get("team"), "team")
+    bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+    submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
+
     if product_id:
         qs = qs.filter(product_id=product_id)
     if company_id:
         qs = qs.filter(merchant_id=company_id)
-    if date_from:
-        qs = qs.filter(created_at__date__gte=date_from)
-    if date_to:
-        qs = qs.filter(created_at__date__lte=date_to)
-    return qs
+    if manager_id:
+        mgr, ids = _resolve_manager_scope(request.user, manager_id)
+        if not mgr:
+            return qs.none()
+        qs = qs.filter(bdm_id__in=ids)
+    if team_id:
+        team, member_ids = _resolve_team_scope(request.user, team_id)
+        if not team or member_ids is None:
+            return qs.none()
+        if team.project_id:
+            qs = qs.filter(project_id=team.project_id)
+        qs = qs.filter(bdm_id__in=member_ids)
+    if bdm_id:
+        bdm = _resolve_bdm_scope(request.user, bdm_id)
+        if not bdm:
+            return qs.none()
+        qs = qs.filter(bdm_id=bdm.id)
+
+    needs_distinct = False
+    if submitted_by_id:
+        qs = qs.filter(
+            Q(form_submissions__submitted_by_id=submitted_by_id)
+            | Q(form_submissions__first_submitted_by_id=submitted_by_id)
+        )
+        needs_distinct = True
+
+    win = _resolve_date_window(request)
+    date_from, date_to = win["from"], win["to"]
+    date_field = win["date_field"]
+    if date_from or date_to:
+        if date_field == "submitted":
+            qs = _apply_local_date_range(qs, "form_submissions__submitted_at", date_from, date_to)
+            needs_distinct = True
+        elif date_field == "updated":
+            qs = _apply_local_date_range(qs, "updated_at", date_from, date_to)
+        elif date_field == "follow_up":
+            if date_from:
+                qs = qs.filter(follow_up_date__gte=date_from)
+            if date_to:
+                qs = qs.filter(follow_up_date__lte=date_to)
+        else:
+            qs = _apply_local_date_range(qs, "created_at", date_from, date_to)
+
+    if win["submitted_from"] or win["submitted_to"]:
+        qs = _apply_local_date_range(
+            qs, "form_submissions__submitted_at", win["submitted_from"], win["submitted_to"]
+        )
+        needs_distinct = True
+
+    if allow_q:
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(merchant__name__icontains=q)
+                | Q(merchant__mobile__icontains=q)
+                | Q(merchant__city__icontains=q)
+                | Q(merchant__brand_name__icontains=q)
+                | Q(merchant__email__icontains=q)
+                | Q(notes__icontains=q)
+                | Q(product__name__icontains=q)
+                | Q(project__name__icontains=q)
+                | Q(bdm__first_name__icontains=q)
+                | Q(bdm__username__icontains=q)
+                | Q(form_submissions__submitted_by__first_name__icontains=q)
+                | Q(form_submissions__submitted_by__username__icontains=q)
+            )
+            needs_distinct = True
+
+    return qs.distinct() if needs_distinct else qs
+
+
+def admin_filter_leads(request, qs):
+    """Apply dashboard filters; always start from org-scoped qs (caller should use leads_for_user)."""
+    return _apply_lead_filters(request, qs, enforce_org_admin=True, allow_q=True)
 
 
 def dashboard_filter_leads(request, qs):
-    qs = filter_by_project(request, qs)
-    product_id = request.query_params.get("product")
-    company_id = request.query_params.get("company")
-    date_from = request.query_params.get("from")
-    date_to = request.query_params.get("to")
-    if product_id:
-        qs = qs.filter(product_id=product_id)
-    if company_id:
-        qs = qs.filter(merchant_id=company_id)
-    if date_from:
-        qs = qs.filter(created_at__date__gte=date_from)
-    if date_to:
-        qs = qs.filter(created_at__date__lte=date_to)
-    return qs
+    """Apply hierarchy dashboard/report filters uniformly (Project, Team, BDM, Manager, Date, Status)."""
+    return _apply_lead_filters(request, qs, enforce_org_admin=False, allow_q=True)
 
 class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from .entitlements import ensure_org_entitlements
-        from .page_access import allowed_pages_for_user
-        from .permissions import user_has_crm_pro_mobile_access
-        from .serializers import OrganizationSerializer
-
-        org = getattr(request.user, "organization", None)
-        if org is not None:
-            ensure_org_entitlements(org)
-            org.refresh_from_db()
-            try:
-                from .org_roles import ensure_org_roles
-
-                ensure_org_roles(org)
-            except Exception:
-                pass
-
-        data = UserSerializer(request.user).data
-        data["allowed_pages"] = allowed_pages_for_user(request.user)
-        allowed = user_has_crm_pro_mobile_access(request.user)
-        data["crm_pro_mobile_access"] = allowed
-        data["crm_pro_mobile_reason"] = None if allowed else (
-            "CRM Pro mobile is not enabled for your account or project. Ask your Admin."
-        )
-        data["organization_detail"] = OrganizationSerializer(org).data if org else None
-        data["is_superadmin"] = request.user.role == User.Role.SUPERADMIN
-        return Response(data)
+        return Response(build_me_payload(request.user))
 
     def patch(self, request):
         """Update own profile (name, email, mobile). Role/projects are admin-only."""
@@ -578,10 +797,10 @@ class DashboardView(APIView):
     def get(self, request):
         leads = dashboard_filter_leads(request, leads_for_user(request.user))
         data = self._stats(leads)
-        data.update(self._workdesk(request))
+        data.update(self._workdesk(request, filtered_leads=leads))
         data.update(self._filter_meta(request, leads))
-        project_filter = request.query_params.get("project")
-        pids = [int(project_filter)] if project_filter else list(
+        pid = _parse_int(request.query_params.get("project"), "project")
+        pids = [pid] if pid else list(
             leads.values_list("project_id", flat=True).distinct()
         )
         try:
@@ -598,10 +817,11 @@ class DashboardView(APIView):
 
     @staticmethod
     def _stats(leads):
+        today = timezone.localdate()
         total = leads.count()
         confirmed = leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
-        due_today = leads.filter(follow_up_date=date.today()).count()
-        overdue = leads.filter(follow_up_date__lt=date.today()).exclude(
+        due_today = leads.filter(follow_up_date=today).count()
+        overdue = leads.filter(follow_up_date__lt=today).exclude(
             status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
         ).count()
         conversion = round((confirmed / total * 100) if total else 0, 1)
@@ -663,52 +883,89 @@ class DashboardView(APIView):
             }
             for row in product_rows
         ]
-        project_id = request.query_params.get("project")
-        project_name = None
-        if project_id:
-            project_name = Project.objects.filter(id=project_id).values_list("name", flat=True).first()
         return {
             "total_companies": total_companies,
             "total_products": product_rows.count(),
             "company_stats": company_stats,
             "product_stats": product_stats,
-            "filter_summary": {
-                "project_id": int(project_id) if project_id else None,
-                "project_name": project_name,
-                "product_id": int(request.query_params.get("product")) if request.query_params.get("product") else None,
-                "company_id": int(request.query_params.get("company")) if request.query_params.get("company") else None,
-                "from": request.query_params.get("from"),
-                "to": request.query_params.get("to"),
-            },
+            "filter_summary": _build_filter_summary(request, request.user),
         }
 
     @staticmethod
-    def _workdesk(request):
-        project_id = request.query_params.get("project")
-        if not project_id:
+    def _workdesk(request, filtered_leads=None):
+        pid = _parse_int(request.query_params.get("project"), "project")
+        if not pid:
             return DashboardView._empty_workdesk()
 
-        pid = int(project_id)
         user = request.user
         if not user_can_access_project_form(user, pid):
             return DashboardView._empty_workdesk()
 
         form = CustomForm.objects.filter(project_id=pid, is_active=True).first()
-        today = date.today()
+        today = timezone.localdate()
+        win = _resolve_date_window(request)
+        team_id = _parse_int(request.query_params.get("team"), "team")
+        bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        manager_id = _parse_int(request.query_params.get("manager"), "manager")
+        submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
 
         sub_qs = FormSubmission.objects.filter(custom_form__project_id=pid).select_related(
-            "lead", "lead__bdm", "submitted_by", "custom_form"
+            "lead",
+            "lead__bdm",
+            "submitted_by",
+            "first_submitted_by",
+            "last_updated_by",
+            "custom_form",
         )
         if user.role == User.Role.BDM:
             sub_qs = sub_qs.filter(Q(submitted_by=user) | Q(lead__bdm=user))
         elif not is_admin(user):
             ids = get_descendant_ids(user)
             ids.add(user.id)
-            # Show by submitter OR by lead ownership in hierarchy (Amit submit visible to Manager)
             sub_qs = sub_qs.filter(Q(submitted_by_id__in=ids) | Q(lead__bdm_id__in=ids))
+        if filtered_leads is not None and (
+            team_id
+            or bdm_id
+            or manager_id
+            or request.query_params.get("status")
+            or request.query_params.get("product")
+            or request.query_params.get("company")
+        ):
+            sub_qs = sub_qs.filter(lead_id__in=filtered_leads.values_list("id", flat=True))
+        if submitted_by_id:
+            sub_qs = sub_qs.filter(
+                Q(submitted_by_id=submitted_by_id) | Q(first_submitted_by_id=submitted_by_id)
+            )
+        if win["from"] or win["to"]:
+            sub_qs = _apply_local_date_range(sub_qs, "submitted_at", win["from"], win["to"])
 
         visits_qs = visits_for_user(user).filter(lead__project_id=pid)
         my_visits_qs = my_assigned_visits(user).filter(lead__project_id=pid)
+        if team_id:
+            _, member_ids = _resolve_team_scope(user, team_id)
+            if member_ids is None:
+                visits_qs = visits_qs.none()
+                my_visits_qs = my_visits_qs.none()
+            else:
+                visits_qs = visits_qs.filter(Q(assigned_to_id__in=member_ids) | Q(lead__bdm_id__in=member_ids))
+                my_visits_qs = my_visits_qs.filter(Q(assigned_to_id__in=member_ids) | Q(lead__bdm_id__in=member_ids))
+        if manager_id:
+            _, m_ids = _resolve_manager_scope(user, manager_id)
+            if not m_ids:
+                visits_qs = visits_qs.none()
+                my_visits_qs = my_visits_qs.none()
+            else:
+                visits_qs = visits_qs.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids))
+                my_visits_qs = my_visits_qs.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids))
+        if bdm_id:
+            bdm_obj = _resolve_bdm_scope(user, bdm_id)
+            if not bdm_obj:
+                visits_qs = visits_qs.none()
+                my_visits_qs = my_visits_qs.none()
+            else:
+                visits_qs = visits_qs.filter(Q(assigned_to_id=bdm_obj.id) | Q(lead__bdm_id=bdm_obj.id))
+                my_visits_qs = my_visits_qs.filter(Q(assigned_to_id=bdm_obj.id) | Q(lead__bdm_id=bdm_obj.id))
+
         upcoming = my_visits_qs.filter(
             status=LeadVisit.Status.SCHEDULED, scheduled_date__gte=today
         ).order_by("scheduled_date")[:12]
@@ -716,8 +973,9 @@ class DashboardView(APIView):
 
         recent = sub_qs.order_by("-submitted_at")[:8]
         visited_lead_ids = visits_qs.filter(status=LeadVisit.Status.COMPLETED).values_list("lead_id", flat=True)
+        revisit_base = filtered_leads if filtered_leads is not None else leads_for_user(user)
         revisit_leads = (
-            leads_for_user(user)
+            revisit_base
             .filter(project_id=pid, id__in=visited_lead_ids)
             .select_related("merchant", "bdm")
             .annotate(last_visit=Max("visits__scheduled_date"))
@@ -726,8 +984,9 @@ class DashboardView(APIView):
 
         team_activity = []
         if user.role in (User.Role.ADMIN, User.Role.MANAGER, User.Role.TL):
+            activity_qs = sub_qs if (win["from"] or win["to"]) else _apply_local_date_range(sub_qs, "submitted_at", today, today)
             team_activity = FormSubmissionSerializer(
-                sub_qs.filter(submitted_at__date=today).order_by("-submitted_at")[:10],
+                activity_qs.order_by("-submitted_at")[:10],
                 many=True,
             ).data
 
@@ -740,7 +999,7 @@ class DashboardView(APIView):
                 if form
                 else None
             ),
-            "forms_filled_today": sub_qs.filter(submitted_at__date=today).count(),
+            "forms_filled_today": _apply_local_date_range(sub_qs, "submitted_at", today, today).count(),
             "verification_summary": _verification_summary(user),
             "next_visit": LeadVisitSerializer(next_visit).data if next_visit else None,
             "upcoming_visits": LeadVisitSerializer(upcoming, many=True).data,
@@ -782,44 +1041,49 @@ class AdminDashboardView(APIView):
             raise PermissionDenied("Only Admin can access the organization dashboard.")
 
         # Strict tenant scope: company Admin only sees their organization
+        today = timezone.localdate()
         base_leads = leads_for_user(request.user).select_related("project", "bdm", "merchant", "product")
         all_leads = admin_filter_leads(request, base_leads)
         total_leads = all_leads.count()
         confirmed = all_leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
-        due_today = all_leads.filter(follow_up_date=date.today()).count()
-        overdue = all_leads.filter(follow_up_date__lt=date.today()).exclude(
+        due_today = all_leads.filter(follow_up_date=today).count()
+        overdue = all_leads.filter(follow_up_date__lt=today).exclude(
             status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
         ).count()
         total_companies = all_leads.values("merchant_id").distinct().count()
 
         project_filter = request.query_params.get("project")
-        projects = projects_for_user(request.user).annotate(
-            lead_count=Count("leads"),
-            confirmed_count=Count("leads", filter=Q(leads__status=Lead.Status.ORDER_CONFIRMED)),
-        ).order_by("name")
+        projects = projects_for_user(request.user).order_by("name")
         if project_filter:
-            try:
-                pid = int(project_filter)
-            except (TypeError, ValueError):
+            pid_val = _parse_int(project_filter, "project")
+            if not user_can_access_project(request.user, pid_val):
                 projects = projects.none()
             else:
-                if not user_can_access_project(request.user, pid):
-                    projects = projects.none()
-                else:
-                    projects = projects.filter(id=pid)
+                projects = projects.filter(id=pid_val)
 
-        project_stats = [
-            {
-                "id": p.id,
-                "name": p.name,
-                "color": p.color,
-                "is_active": p.is_active,
-                "lead_count": p.lead_count,
-                "confirmed_count": p.confirmed_count,
-                "conversion": round((p.confirmed_count / p.lead_count * 100) if p.lead_count else 0, 1),
-            }
-            for p in projects
-        ]
+        proj_counts = {
+            row["project_id"]: row
+            for row in all_leads.values("project_id").annotate(
+                lead_count=Count("id"),
+                confirmed_count=Count("id", filter=Q(status=Lead.Status.ORDER_CONFIRMED)),
+            )
+        }
+        project_stats = []
+        for p in projects:
+            counts_row = proj_counts.get(p.id, {})
+            lc = counts_row.get("lead_count", 0)
+            cc = counts_row.get("confirmed_count", 0)
+            project_stats.append(
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "color": p.color,
+                    "is_active": p.is_active,
+                    "lead_count": lc,
+                    "confirmed_count": cc,
+                    "conversion": round((cc / lc * 100) if lc else 0, 1),
+                }
+            )
 
         company_rows = (
             all_leads.values("merchant_id", "merchant__name", "merchant__city", "project__name")
@@ -881,43 +1145,84 @@ class AdminDashboardView(APIView):
                 })
         product_stats.sort(key=lambda x: (-x["lead_count"], x["name"]))
 
-        team_qs = User.objects.filter(role=User.Role.BDM, is_active_user=True)
-        if is_company_admin(request.user) and request.user.organization_id:
-            team_qs = team_qs.filter(organization_id=request.user.organization_id)
-        elif is_superadmin(request.user):
-            pass
-        else:
-            team_qs = team_qs.none()
-        team = (
-            team_qs.annotate(
-                lead_count=Count("leads"),
-                confirmed=Count("leads", filter=Q(leads__status=Lead.Status.ORDER_CONFIRMED)),
+        bdm_rows = (
+            all_leads.values("bdm_id", "bdm__first_name", "bdm__username", "bdm__role")
+            .annotate(
+                lead_count=Count("id"),
+                confirmed=Count("id", filter=Q(status=Lead.Status.ORDER_CONFIRMED)),
             )
-            .order_by("-confirmed")[:10]
+            .order_by("-confirmed", "-lead_count")[:10]
         )
-
         team_stats = [
             {
-                "id": u.id,
-                "name": u.get_full_name() or u.username,
-                "role": u.role,
-                "lead_count": u.lead_count,
-                "confirmed": u.confirmed,
+                "id": row["bdm_id"],
+                "name": row["bdm__first_name"] or row["bdm__username"],
+                "role": row["bdm__role"],
+                "lead_count": row["lead_count"],
+                "confirmed": row["confirmed"],
             }
-            for u in team
+            for row in bdm_rows
         ]
+        if not team_stats and not (
+            request.query_params.get("from")
+            or request.query_params.get("to")
+            or request.query_params.get("range")
+            or request.query_params.get("team")
+            or request.query_params.get("bdm")
+            or request.query_params.get("manager")
+            or request.query_params.get("status")
+        ):
+            team_qs = User.objects.filter(role=User.Role.BDM, is_active_user=True)
+            if is_company_admin(request.user) and request.user.organization_id:
+                team_qs = team_qs.filter(organization_id=request.user.organization_id)
+            elif not is_superadmin(request.user):
+                team_qs = team_qs.none()
+            team_stats = [
+                {
+                    "id": u.id,
+                    "name": u.get_full_name() or u.username,
+                    "role": u.role,
+                    "lead_count": 0,
+                    "confirmed": 0,
+                }
+                for u in team_qs.order_by("first_name", "username")[:10]
+            ]
 
         disposition = all_leads.values("status").annotate(count=Count("id")).order_by("-count")
 
-        today = date.today()
+        win = _resolve_date_window(request)
+        date_from, date_to = win["from"], win["to"]
+        pid = _parse_int(project_filter, "project")
+        product_filter_id = _parse_int(request.query_params.get("product"), "product")
+        company_filter_id = _parse_int(request.query_params.get("company"), "company")
+        manager_filter_id = _parse_int(request.query_params.get("manager"), "manager")
+        team_filter_id = _parse_int(request.query_params.get("team"), "team")
+        bdm_filter_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
+
         visits_qs = (
             visits_for_user(request.user)
-            .filter(status=LeadVisit.Status.SCHEDULED, scheduled_date__gte=today)
+            .filter(status=LeadVisit.Status.SCHEDULED)
             .select_related("lead", "assigned_to", "lead__merchant", "lead__project")
             .order_by("scheduled_date")
         )
+        if date_from or date_to:
+            if date_from:
+                visits_qs = visits_qs.filter(scheduled_date__gte=date_from)
+            if date_to:
+                visits_qs = visits_qs.filter(scheduled_date__lte=date_to)
+        else:
+            visits_qs = visits_qs.filter(scheduled_date__gte=today)
+
         sub_qs = FormSubmission.objects.select_related(
-            "lead", "lead__merchant", "lead__project", "lead__bdm", "submitted_by", "custom_form"
+            "lead",
+            "lead__merchant",
+            "lead__project",
+            "lead__bdm",
+            "submitted_by",
+            "first_submitted_by",
+            "last_updated_by",
+            "custom_form",
         ).order_by("-submitted_at")
         if is_company_admin(request.user):
             oid = request.user.organization_id
@@ -925,25 +1230,53 @@ class AdminDashboardView(APIView):
                 sub_qs = sub_qs.none()
             else:
                 sub_qs = sub_qs.filter(lead__project__organization_id=oid)
-        elif is_superadmin(request.user):
-            pass
-        else:
+        elif not is_superadmin(request.user):
             sub_qs = sub_qs.none()
-        if project_filter:
-            visits_qs = visits_qs.filter(lead__project_id=project_filter)
-            sub_qs = sub_qs.filter(custom_form__project_id=project_filter)
-        product_filter = request.query_params.get("product")
-        if product_filter:
-            visits_qs = visits_qs.filter(lead__product_id=product_filter)
-            sub_qs = sub_qs.filter(lead__product_id=product_filter)
-        company_filter = request.query_params.get("company")
-        if company_filter:
-            visits_qs = visits_qs.filter(lead__merchant_id=company_filter)
-            sub_qs = sub_qs.filter(lead__merchant_id=company_filter)
 
-        project_name = None
-        if project_filter:
-            project_name = projects_for_user(request.user).filter(id=project_filter).values_list("name", flat=True).first()
+        if pid:
+            visits_qs = visits_qs.filter(lead__project_id=pid)
+            sub_qs = sub_qs.filter(custom_form__project_id=pid)
+        if product_filter_id:
+            visits_qs = visits_qs.filter(lead__product_id=product_filter_id)
+            sub_qs = sub_qs.filter(lead__product_id=product_filter_id)
+        if company_filter_id:
+            visits_qs = visits_qs.filter(lead__merchant_id=company_filter_id)
+            sub_qs = sub_qs.filter(lead__merchant_id=company_filter_id)
+        if manager_filter_id:
+            _, m_ids = _resolve_manager_scope(request.user, manager_filter_id)
+            visits_qs = (
+                visits_qs.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids))
+                if m_ids
+                else visits_qs.none()
+            )
+        if team_filter_id:
+            _, t_ids = _resolve_team_scope(request.user, team_filter_id)
+            visits_qs = (
+                visits_qs.filter(Q(assigned_to_id__in=t_ids) | Q(lead__bdm_id__in=t_ids))
+                if t_ids is not None
+                else visits_qs.none()
+            )
+        if bdm_filter_id:
+            bdm_obj = _resolve_bdm_scope(request.user, bdm_filter_id)
+            visits_qs = (
+                visits_qs.filter(Q(assigned_to_id=bdm_obj.id) | Q(lead__bdm_id=bdm_obj.id))
+                if bdm_obj
+                else visits_qs.none()
+            )
+        if (
+            manager_filter_id
+            or team_filter_id
+            or bdm_filter_id
+            or request.query_params.get("status")
+            or request.query_params.get("q")
+        ):
+            sub_qs = sub_qs.filter(lead_id__in=all_leads.values_list("id", flat=True))
+        if submitted_by_id:
+            sub_qs = sub_qs.filter(
+                Q(submitted_by_id=submitted_by_id) | Q(first_submitted_by_id=submitted_by_id)
+            )
+        if date_from or date_to:
+            sub_qs = _apply_local_date_range(sub_qs, "submitted_at", date_from, date_to)
 
         bdm_count_qs = User.objects.filter(role=User.Role.BDM, is_active_user=True)
         tl_count_qs = User.objects.filter(role=User.Role.TL, is_active_user=True)
@@ -968,20 +1301,12 @@ class AdminDashboardView(APIView):
             "product_stats": product_stats,
             "team_stats": team_stats,
             "disposition": list(disposition),
-            "forms_filled_today": sub_qs.filter(submitted_at__date=today).count(),
+            "forms_filled_today": _apply_local_date_range(sub_qs, "submitted_at", today, today).count(),
             "visits_scheduled_today": visits_qs.filter(scheduled_date=today).count(),
             "upcoming_team_visits": LeadVisitSerializer(visits_qs[:12], many=True).data,
             "recent_submissions": FormSubmissionSerializer(sub_qs[:8], many=True).data,
             "pending_verifications": [],
-            "filter_summary": {
-                "project_id": int(project_filter) if project_filter else None,
-                "project_name": project_name,
-                "product_id": int(product_filter) if product_filter else None,
-                "company_id": int(company_filter) if company_filter else None,
-                "manager_id": int(request.query_params.get("manager")) if request.query_params.get("manager") else None,
-                "from": request.query_params.get("from"),
-                "to": request.query_params.get("to"),
-            },
+            "filter_summary": _build_filter_summary(request, request.user),
         }
         try:
             from .permissions import verification_works_for_user
@@ -990,15 +1315,17 @@ class AdminDashboardView(APIView):
             pending_qs = verification_works_for_user(request.user).filter(
                 status__in=["open", "reopened", "assigned", "in_progress"]
             )
-            if project_filter:
-                pending_qs = pending_qs.filter(lead__project_id=project_filter)
+            if pid:
+                pending_qs = pending_qs.filter(lead__project_id=pid)
+            if manager_filter_id or team_filter_id or bdm_filter_id or product_filter_id or company_filter_id or date_from or date_to:
+                pending_qs = pending_qs.filter(lead_id__in=all_leads.values_list("id", flat=True))
             payload["pending_verifications"] = VerificationWorkSerializer(pending_qs[:12], many=True).data
         except Exception:
             payload["pending_verifications"] = []
         try:
             pids = (
-                [int(project_filter)]
-                if project_filter
+                [pid]
+                if pid
                 else list(all_leads.values_list("project_id", flat=True).distinct())
             )
             payload["money_metrics"] = aggregate_money_metrics(all_leads, project_ids=pids)
@@ -1022,13 +1349,19 @@ class AdminExportView(APIView):
         from .exports import export_admin_report_pdf, export_admin_report_xlsx
 
         response = AdminDashboardView().get(request)
-        stamp = date.today().isoformat()
+        stamp = timezone.localdate().isoformat()
         project = request.query_params.get("project") or "all"
-        fmt = (request.query_params.get("format") or "xlsx").lower()
+        fmt = (request.query_params.get("format") or request.query_params.get("export_format") or "xlsx").lower()
         leads_qs = admin_filter_leads(
             request,
-            leads_for_user(request.user).select_related("project", "bdm", "merchant", "product").prefetch_related(
-                "form_submissions", "form_submissions__custom_form"
+            leads_for_user(request.user)
+            .select_related("project", "bdm", "merchant", "product")
+            .prefetch_related(
+                "form_submissions",
+                "form_submissions__custom_form",
+                "form_submissions__submitted_by",
+                "form_submissions__first_submitted_by",
+                "form_submissions__last_updated_by",
             ),
         )
         leads = list(leads_qs[:5000])
@@ -1049,17 +1382,19 @@ class AdminDigestView(APIView):
             raise PermissionDenied("Only Admin can trigger digests.")
         from .digest import send_daily_digest
 
+        oid = None if is_superadmin(request.user) else getattr(request.user, "organization_id", None)
         username = request.data.get("username")
         user_id = None
         if username:
-            target = User.objects.filter(username=username).first()
+            target_qs = User.objects.filter(username=username)
+            if oid:
+                target_qs = target_qs.filter(organization_id=oid)
+            target = target_qs.first()
             if not target:
                 return Response({"detail": f"User not found: {username}"}, status=status.HTTP_404_NOT_FOUND)
             user_id = target.id
 
-        # Run inline so local/dev works without Redis/Celery worker.
-        # Celery beat still schedules send_daily_digest_task for production.
-        result = send_daily_digest(user_id=user_id)
+        result = send_daily_digest(user_id=user_id, organization_id=oid)
         return Response(result)
 
 
@@ -1067,15 +1402,52 @@ class FollowUpsHubView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        today = date.today()
+        today = timezone.localdate()
         closed = [Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
-        base = filter_by_project(
-            request,
+        base = (
             leads_for_user(request.user)
             .select_related("merchant", "bdm", "project", "product")
             .exclude(status__in=closed)
-            .exclude(follow_up_date__isnull=True),
+            .exclude(follow_up_date__isnull=True)
         )
+        # Apply project, team, bdm, manager, product, company, status, q; treat from/to as follow_up_date if no date_field
+        base = filter_by_project(request, base)
+        team_id = _parse_int(request.query_params.get("team"), "team")
+        bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        manager_id = _parse_int(request.query_params.get("manager"), "manager")
+        product_id = _parse_int(request.query_params.get("product"), "product")
+        company_id = _parse_int(request.query_params.get("company"), "company")
+        status_f = (request.query_params.get("status") or "").strip()
+        q = (request.query_params.get("q") or "").strip()
+        win = _resolve_date_window(request)
+        if team_id:
+            team, m_ids = _resolve_team_scope(request.user, team_id)
+            base = base.filter(project_id=team.project_id, bdm_id__in=m_ids) if team and m_ids is not None else base.none()
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(request.user, manager_id)
+            base = base.filter(bdm_id__in=m_ids) if mgr else base.none()
+        if bdm_id:
+            bdm_obj = _resolve_bdm_scope(request.user, bdm_id)
+            base = base.filter(bdm_id=bdm_obj.id) if bdm_obj else base.none()
+        if product_id:
+            base = base.filter(product_id=product_id)
+        if company_id:
+            base = base.filter(merchant_id=company_id)
+        if status_f:
+            base = base.filter(status=status_f)
+        if win["from"]:
+            base = base.filter(follow_up_date__gte=win["from"])
+        if win["to"]:
+            base = base.filter(follow_up_date__lte=win["to"])
+        if q:
+            base = base.filter(
+                Q(merchant__name__icontains=q)
+                | Q(merchant__mobile__icontains=q)
+                | Q(merchant__city__icontains=q)
+                | Q(bdm__first_name__icontains=q)
+                | Q(bdm__username__icontains=q)
+                | Q(notes__icontains=q)
+            )
         overdue_qs = base.filter(follow_up_date__lt=today).order_by("follow_up_date")
         due_today_qs = base.filter(follow_up_date=today).order_by("merchant__name")
         upcoming_qs = base.filter(
@@ -1101,10 +1473,10 @@ class AlertsHubView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        today = date.today()
+        today = timezone.localdate()
         closed = [Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
         user = request.user
-        leads_qs = filter_by_project(request, leads_for_user(user))
+        leads_qs = _apply_lead_filters(request, leads_for_user(user))
         base = (
             leads_qs.select_related("merchant", "bdm", "project", "product")
             .exclude(status__in=closed)
@@ -1129,9 +1501,21 @@ class AlertsHubView(APIView):
         )
 
         visit_scope = visits_for_user(user)
-        project_id = request.query_params.get("project")
+        project_id = _parse_int(request.query_params.get("project"), "project")
+        team_id = _parse_int(request.query_params.get("team"), "team")
+        bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        manager_id = _parse_int(request.query_params.get("manager"), "manager")
         if project_id:
             visit_scope = visit_scope.filter(lead__project_id=project_id)
+        if team_id:
+            team, m_ids = _resolve_team_scope(user, team_id)
+            visit_scope = visit_scope.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids)) if team and m_ids is not None else visit_scope.none()
+        if bdm_id:
+            bdm_obj = _resolve_bdm_scope(user, bdm_id)
+            visit_scope = visit_scope.filter(Q(assigned_to_id=bdm_obj.id) | Q(lead__bdm_id=bdm_obj.id)) if bdm_obj else visit_scope.none()
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(user, manager_id)
+            visit_scope = visit_scope.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids)) if mgr else visit_scope.none()
         missed_visits_qs = (
             visit_scope.filter(
                 Q(status=LeadVisit.Status.MISSED)
@@ -1230,21 +1614,14 @@ class PerformanceReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        today = timezone.localdate()
         qs = dashboard_filter_leads(request, leads_for_user(request.user))
-        team_id = request.query_params.get("team")
-        bdm_id = request.query_params.get("bdm")
-        if team_id:
-            team = Team.objects.filter(id=team_id).prefetch_related("members").first()
-            if team:
-                member_ids = list(team.members.values_list("id", flat=True))
-                qs = qs.filter(bdm_id__in=member_ids)
-        if bdm_id:
-            qs = qs.filter(bdm_id=bdm_id)
+        win = _resolve_date_window(request)
 
         total = qs.count()
         confirmed = qs.filter(status=Lead.Status.ORDER_CONFIRMED).count()
-        due_today = qs.filter(follow_up_date=date.today()).count()
-        overdue = qs.filter(follow_up_date__lt=date.today()).exclude(
+        due_today = qs.filter(follow_up_date=today).count()
+        overdue = qs.filter(follow_up_date__lt=today).exclude(
             status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
         ).count()
         conversion = round((confirmed / total * 100) if total else 0, 1)
@@ -1255,10 +1632,10 @@ class PerformanceReportView(APIView):
             .annotate(
                 lead_count=Count("id"),
                 confirmed=Count("id", filter=Q(status=Lead.Status.ORDER_CONFIRMED)),
-                follow_ups_today=Count("id", filter=Q(follow_up_date=date.today())),
+                follow_ups_today=Count("id", filter=Q(follow_up_date=today)),
                 overdue=Count(
                     "id",
-                    filter=Q(follow_up_date__lt=date.today())
+                    filter=Q(follow_up_date__lt=today)
                     & ~Q(status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]),
                 ),
             )
@@ -1280,8 +1657,7 @@ class PerformanceReportView(APIView):
         ]
 
         # Attach current-month sales targets (project-scoped when filter set)
-        today = date.today()
-        project_id = request.query_params.get("project")
+        project_id = _parse_int(request.query_params.get("project"), "project")
         target_qs = SalesTarget.objects.filter(year=today.year, month=today.month)
         if project_id:
             target_qs = target_qs.filter(Q(project_id=project_id) | Q(project__isnull=True))
@@ -1323,14 +1699,14 @@ class PerformanceReportView(APIView):
                 row["confirmed_pct"] = None
                 row["leads_pct"] = None
 
-        trend_start = date.today() - timedelta(weeks=8)
+        trend_qs = qs if (win["from"] or win["to"]) else qs.filter(created_at__date__gte=today - timedelta(weeks=8))
         weekly_trend = [
             {
                 "week": row["week"].date().isoformat() if row["week"] else None,
                 "leads": row["leads"],
                 "confirmed": row["confirmed"],
             }
-            for row in qs.filter(created_at__date__gte=trend_start)
+            for row in trend_qs
             .annotate(week=TruncWeek("created_at"))
             .values("week")
             .annotate(
@@ -1374,6 +1750,7 @@ class PerformanceReportView(APIView):
             "bdm_stats": bdm_stats,
             "weekly_trend": weekly_trend,
             "top_products": top_products,
+            "filter_summary": _build_filter_summary(request, request.user),
         })
 
 
@@ -1391,10 +1768,13 @@ class SalesTargetViewSet(viewsets.ModelViewSet):
         else:
             visible = users_for_user(user).values_list("id", flat=True)
             qs = qs.filter(user_id__in=visible)
-        year = self.request.query_params.get("year")
-        month = self.request.query_params.get("month")
+        year = _parse_int(self.request.query_params.get("year"), "year")
+        month = _parse_int(self.request.query_params.get("month"), "month")
         project = self.request.query_params.get("project")
-        bdm = self.request.query_params.get("user") or self.request.query_params.get("bdm")
+        bdm = _parse_int(self.request.query_params.get("user") or self.request.query_params.get("bdm"), "bdm")
+        team_id = _parse_int(self.request.query_params.get("team"), "team")
+        manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
+        q = (self.request.query_params.get("q") or "").strip()
         if year:
             qs = qs.filter(year=year)
         if month:
@@ -1402,9 +1782,26 @@ class SalesTargetViewSet(viewsets.ModelViewSet):
         if project == "null" or project == "":
             qs = qs.filter(project__isnull=True)
         elif project:
-            qs = qs.filter(Q(project_id=project) | Q(project__isnull=True))
+            pid = _parse_int(project, "project")
+            qs = qs.filter(Q(project_id=pid) | Q(project__isnull=True))
+        if team_id:
+            team, member_ids = _resolve_team_scope(user, team_id)
+            if not team or member_ids is None:
+                return qs.none()
+            qs = qs.filter(user_id__in=member_ids)
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(user, manager_id)
+            if not mgr:
+                return qs.none()
+            qs = qs.filter(user_id__in=m_ids)
         if bdm:
             qs = qs.filter(user_id=bdm)
+        if q:
+            qs = qs.filter(
+                Q(user__username__icontains=q)
+                | Q(user__first_name__icontains=q)
+                | Q(user__last_name__icontains=q)
+            )
         return qs.order_by("-year", "-month", "user__first_name")
 
     def _can_manage(self):
@@ -1472,6 +1869,24 @@ class MerchantViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return filter_by_project(self.request, super().get_queryset())
 
+    def perform_create(self, serializer):
+        if not can_manage_merchants(self.request.user):
+            raise PermissionDenied("Only Admin, Manager, or TL can directly create merchants.")
+        project = serializer.validated_data["project"]
+        if not user_can_access_project(self.request.user, project.id):
+            raise PermissionDenied("You do not have access to this project.")
+        serializer.save()
+
+    def perform_update(self, serializer):
+        if not can_manage_merchants(self.request.user):
+            raise PermissionDenied("Only Admin, Manager, or TL can edit merchants.")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if not can_manage_merchants(self.request.user):
+            raise PermissionDenied("Only Admin, Manager, or TL can delete merchants.")
+        instance.delete()
+
 
 class LeadViewSet(viewsets.ModelViewSet):
     queryset = Lead.objects.all()
@@ -1480,13 +1895,22 @@ class LeadViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         base = leads_for_user(self.request.user).select_related(
             "merchant", "bdm", "project", "product"
-        ).prefetch_related("documents")
+        ).prefetch_related(
+            "documents",
+            "form_submissions",
+            "form_submissions__submitted_by",
+            "form_submissions__first_submitted_by",
+            "form_submissions__last_updated_by",
+            "submission_history",
+            "submission_history__submitted_by",
+        )
         # Detail / form actions must not be blanked by a stale ?project= filter
         detail_actions = {
             "retrieve",
             "update",
             "partial_update",
             "destroy",
+            "workspace",
             "form_submission",
             "upload_documents",
             "upload_form_file",
@@ -1500,34 +1924,7 @@ class LeadViewSet(viewsets.ModelViewSet):
         if getattr(self, "action", None) in detail_actions:
             return base.order_by("-updated_at")
 
-        qs = filter_by_project(self.request, base)
-        status_filter = self.request.query_params.get("status")
-        if status_filter:
-            qs = qs.filter(status=status_filter)
-        if self.request.query_params.get("overdue") == "1":
-            qs = qs.filter(follow_up_date__lt=date.today()).exclude(
-                status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
-            )
-        if self.request.query_params.get("due_today") == "1":
-            qs = qs.filter(follow_up_date=date.today()).exclude(
-                status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]
-            )
-        product_id = self.request.query_params.get("product")
-        if product_id:
-            qs = qs.filter(product_id=product_id)
-        company_id = self.request.query_params.get("company")
-        if company_id:
-            qs = qs.filter(merchant_id=company_id)
-        q = (self.request.query_params.get("q") or "").strip()
-        if q:
-            qs = qs.filter(
-                Q(merchant__name__icontains=q)
-                | Q(merchant__mobile__icontains=q)
-                | Q(merchant__city__icontains=q)
-                | Q(merchant__brand_name__icontains=q)
-                | Q(notes__icontains=q)
-                | Q(product__name__icontains=q)
-            )
+        qs = _apply_lead_filters(self.request, base, enforce_org_admin=False, allow_q=True)
         return qs.order_by("-updated_at")
 
     @action(detail=False, methods=["get"])
@@ -1536,11 +1933,16 @@ class LeadViewSet(viewsets.ModelViewSet):
 
         qs = list(self.get_queryset()[:5000])
         project = request.query_params.get("project")
-        stamp = date.today().isoformat()
-        fmt = (request.query_params.get("format") or "xlsx").lower()
+        stamp = timezone.localdate().isoformat()
+        fmt = (request.query_params.get("format") or request.query_params.get("export_format") or "xlsx").lower()
+        summary = _build_filter_summary(request, request.user)
         if fmt == "pdf":
-            return export_leads_pdf(qs, filename=f"leads_{project or 'all'}_{stamp}.pdf")
-        return export_leads_xlsx(qs, filename=f"leads_{project or 'all'}_{stamp}.xlsx")
+            return export_leads_pdf(
+                qs, filename=f"leads_{project or 'all'}_{stamp}.pdf", filter_summary=summary
+            )
+        return export_leads_xlsx(
+            qs, filename=f"leads_{project or 'all'}_{stamp}.xlsx", filter_summary=summary
+        )
 
     @action(detail=False, methods=["get"])
     def pipeline(self, request):
@@ -1624,10 +2026,14 @@ class LeadViewSet(viewsets.ModelViewSet):
             return LeadUpdateSerializer
         return LeadSerializer
 
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        return Response(LeadSerializer(instance, context={"request": request, "include_history": True}).data)
+
     def create(self, request, *args, **kwargs):
         serializer = LeadCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        if not request.data.get("force"):
+        if not _truthy(request.data.get("force")):
             project = serializer.validated_data["project"]
             mobile = serializer.validated_data["merchant_mobile"]
             matches = find_duplicate_leads(request.user, project.id, mobile)
@@ -1636,20 +2042,30 @@ class LeadViewSet(viewsets.ModelViewSet):
                     {
                         "detail": "A lead with this mobile already exists in this project.",
                         "duplicate": True,
-                        "leads": LeadSerializer(matches, many=True).data,
+                        "leads": LeadSerializer(matches, many=True, context={"request": request}).data,
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
         lead = serializer.save()
-        return Response(LeadSerializer(lead).data, status=status.HTTP_201_CREATED)
+        return Response(
+            LeadSerializer(lead, context={"request": request, "include_history": True}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
-        serializer = LeadUpdateSerializer(instance, data=request.data, partial=partial)
+        serializer = LeadUpdateSerializer(
+            instance, data=request.data, partial=partial, context={"request": request}
+        )
         serializer.is_valid(raise_exception=True)
         lead = serializer.save()
-        return Response(LeadSerializer(lead).data)
+        return Response(LeadSerializer(lead, context={"request": request, "include_history": True}).data)
+
+    def destroy(self, request, *args, **kwargs):
+        if not can_delete_leads(request.user):
+            raise PermissionDenied("Only Admin or Manager can delete leads.")
+        return super().destroy(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         bdm = serializer.validated_data.get("bdm") or self.request.user
@@ -1658,18 +2074,20 @@ class LeadViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["patch"])
     def follow_up(self, request, pk=None):
         lead = self.get_object()
+        today = timezone.localdate()
         lead.status = Lead.Status.FOLLOW_UP
         if "follow_up_date" in request.data:
-            lead.follow_up_date = request.data["follow_up_date"]
-        if "notes" in request.data:
+            lead.follow_up_date = request.data["follow_up_date"] or None
+        if "notes" in request.data and request.data["notes"]:
             note = request.data["notes"]
-            lead.notes = f"{lead.notes}\n[{date.today()}] {note}".strip() if lead.notes else f"[{date.today()}] {note}"
+            lead.notes = f"{lead.notes}\n[{today}] {note}".strip() if lead.notes else f"[{today}] {note}"
         lead.save()
-        return Response(LeadSerializer(lead).data)
+        return Response(LeadSerializer(lead, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="log-call")
     def log_call(self, request, pk=None):
         lead = self.get_object()
+        today = timezone.localdate()
         outcome = (request.data.get("outcome") or "").strip()
         note = (request.data.get("notes") or "").strip()
         labels = {
@@ -1684,7 +2102,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             return Response({"detail": "Invalid outcome."}, status=status.HTTP_400_BAD_REQUEST)
 
         actor = request.user.get_full_name() or request.user.username
-        stamp = f"[{date.today()}] Call ({labels[outcome]})"
+        stamp = f"[{today}] Call ({labels[outcome]})"
         if note:
             stamp = f"{stamp}: {note}"
         lead.notes = f"{lead.notes}\n{stamp}".strip() if lead.notes else stamp
@@ -1737,7 +2155,7 @@ class LeadViewSet(viewsets.ModelViewSet):
         new_name = new_bdm.get_full_name() or new_bdm.username
         note = (request.data.get("notes") or "").strip()
         lead.bdm = new_bdm
-        stamp = f"[{date.today()}] Reassigned from {old_name} to {new_name}"
+        stamp = f"[{timezone.localdate()}] Reassigned from {old_name} to {new_name}"
         if note:
             stamp = f"{stamp}: {note}"
         lead.notes = f"{lead.notes}\n{stamp}".strip() if lead.notes else stamp
@@ -1798,7 +2216,7 @@ class LeadViewSet(viewsets.ModelViewSet):
                 merged_ids.append(src.id)
                 if src.notes:
                     bdm_label = src.bdm.get_full_name() or src.bdm.username
-                    stamp = f"[{date.today()}] Merged from lead #{src.id} ({bdm_label})"
+                    stamp = f"[{timezone.localdate()}] Merged from lead #{src.id} ({bdm_label})"
                     block = f"{stamp}\n{src.notes}"
                     primary.notes = f"{primary.notes}\n{block}".strip() if primary.notes else block
                 merged_custom = dict(primary.custom_data or {})
@@ -1859,8 +2277,15 @@ class LeadViewSet(viewsets.ModelViewSet):
         if changed:
             from .form_sync import sync_lead_form_data
 
-            # Sync FormSubmission from current custom_data + open verification queue
-            sync_lead_form_data(lead, lead.custom_data or {}, actor=request.user, bump_submitted_at=True)
+            # Sync FormSubmission + preserve original submitter on document upload
+            sync_lead_form_data(
+                lead,
+                lead.custom_data or {},
+                actor=request.user,
+                bump_submitted_at=False,
+                preserve_submitter=True,
+                action=FormSubmissionHistory.Action.DOCUMENT_UPLOAD,
+            )
         return Response(LeadDocumentSerializer(doc, context={"request": request}).data)
 
     @action(detail=True, methods=["get"], url_path="download-document")
@@ -1931,13 +2356,20 @@ class LeadViewSet(viewsets.ModelViewSet):
         if not url.startswith("http"):
             url = request.build_absolute_uri(url)
 
-        # Persist immediately so Docs tab / dashboards see the file even before form submit
+        # Persist immediately so Docs tab / dashboards see the file without losing original submitter
         from .form_sync import sync_lead_form_data
 
         custom = dict(lead.custom_data or {})
         custom[field_id] = url
-        # Sync custom_data + FormSubmission + verification (file alone still counts)
-        sync_lead_form_data(lead, custom, actor=request.user, bump_submitted_at=True)
+        sync_lead_form_data(
+            lead,
+            custom,
+            actor=request.user,
+            bump_submitted_at=False,
+            preserve_submitter=True,
+            action=FormSubmissionHistory.Action.FILE_UPLOAD,
+            meta={"field_id": field_id},
+        )
 
         # Mark documents pack as pending verification for Manager/TL/Admin
         doc, _ = LeadDocument.objects.get_or_create(lead=lead)
@@ -1968,6 +2400,44 @@ class LeadViewSet(viewsets.ModelViewSet):
 
         return Response({"url": url, "name": safe_name, "path": path, "field_id": field_id})
 
+    @action(detail=False, methods=["post"], parser_classes=[MultiPartParser, FormParser], url_path="upload-temp-file")
+    def upload_temp_file(self, request):
+        """Upload a form file cleanly BEFORE creating the lead (avoids orphan leads on step-by-step wizard)."""
+        project_id = _parse_int(request.data.get("project") or request.POST.get("project"), "project")
+        field_id = (request.data.get("field_id") or request.POST.get("field_id") or "").strip()
+        upload = request.FILES.get("file")
+        if not project_id or not field_id or not upload:
+            return Response(
+                {"detail": "project, field_id and file are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not user_can_access_project_form(request.user, project_id):
+            raise PermissionDenied("You do not have access to this project.")
+        form = CustomForm.objects.filter(project_id=project_id, is_active=True).first()
+        if not form:
+            return Response({"detail": "No active custom form for this project."}, status=status.HTTP_404_NOT_FOUND)
+        schema = effective_form_schema(form)
+        field_def = next((f for f in schema if f.get("field_id") == field_id), None)
+        if not field_def:
+            field_def = next((f for f in (form.schema or []) if f.get("field_id") == field_id), None)
+        if not field_def or field_def.get("type") != "file":
+            return Response({"detail": f"Invalid file field '{field_id}'."}, status=status.HTTP_400_BAD_REQUEST)
+        max_mb = float(field_def.get("max_file_mb") or 10)
+        if upload.size > max_mb * 1024 * 1024:
+            return Response({"detail": f"File must be under {max_mb}MB."}, status=status.HTTP_400_BAD_REQUEST)
+        ext_errors = validate_single_file_field(field_def, upload.name)
+        if ext_errors:
+            return Response({"detail": ext_errors}, status=status.HTTP_400_BAD_REQUEST)
+        safe_name = os.path.basename(upload.name)
+        path = default_storage.save(
+            f"form_uploads/pending/{project_id}/{request.user.id}/{field_id}/{safe_name}",
+            upload,
+        )
+        url = default_storage.url(path)
+        if not url.startswith("http"):
+            url = request.build_absolute_uri(url)
+        return Response({"url": url, "name": safe_name, "path": path, "field_id": field_id})
+
     @action(detail=True, methods=["patch"])
     def verify_documents(self, request, pk=None):
         lead = self.get_object()
@@ -1996,9 +2466,7 @@ class LeadViewSet(viewsets.ModelViewSet):
                 )
         return Response(LeadDocumentSerializer(doc, context={"request": request}).data)
 
-    @action(detail=True, methods=["get"])
-    def activity(self, request, pk=None):
-        lead = self.get_object()
+    def _build_activity_events(self, lead):
         events = []
 
         events.append({
@@ -2007,7 +2475,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             "title": "Lead created",
             "detail": f"{lead.merchant.name} · {lead.get_status_display()}",
             "actor": lead.bdm.get_full_name() or lead.bdm.username,
-            "at": lead.created_at.isoformat(),
+            "at": timezone.localtime(lead.created_at).isoformat(),
         })
 
         for visit in LeadVisit.objects.filter(lead=lead).select_related("assigned_to", "assigned_by").order_by("-created_at"):
@@ -2018,19 +2486,42 @@ class LeadViewSet(viewsets.ModelViewSet):
                 "detail": f"{visit.get_visit_type_display()} · {visit.scheduled_date}"
                 + (f" · {visit.remarks}" if visit.remarks else ""),
                 "actor": visit.assigned_to.get_full_name() or visit.assigned_to.username,
-                "at": (visit.completed_at or visit.created_at).isoformat(),
+                "at": timezone.localtime(visit.completed_at or visit.created_at).isoformat(),
                 "meta": {"status": visit.status, "scheduled_date": str(visit.scheduled_date)},
             })
 
-        for sub in FormSubmission.objects.filter(lead=lead).select_related("submitted_by", "custom_form").order_by("-submitted_at"):
-            events.append({
-                "id": f"form-{sub.id}",
-                "type": "form",
-                "title": "Form submitted",
-                "detail": sub.custom_form.title if sub.custom_form_id else "Custom form",
-                "actor": sub.submitted_by.get_full_name() or sub.submitted_by.username,
-                "at": sub.submitted_at.isoformat(),
-            })
+        hist_qs = list(
+            FormSubmissionHistory.objects.filter(lead=lead)
+            .select_related("submitted_by", "custom_form")
+            .order_by("-submitted_at", "-id")[:30]
+        )
+        if hist_qs:
+            for h in hist_qs:
+                actor_name = (
+                    (h.submitted_by.get_full_name() or h.submitted_by.username)
+                    if h.submitted_by_id
+                    else "System"
+                )
+                ans_count = sum(1 for v in (h.answers or {}).values() if v not in (None, "", [], {}))
+                events.append({
+                    "id": f"form-hist-{h.id}",
+                    "type": "form",
+                    "title": f"Form {h.get_action_display().lower()}",
+                    "detail": f"{h.custom_form.title if h.custom_form_id else 'Custom form'} · {ans_count} field(s)",
+                    "actor": actor_name,
+                    "at": timezone.localtime(h.submitted_at).isoformat(),
+                    "meta": {"action": h.action},
+                })
+        else:
+            for sub in FormSubmission.objects.filter(lead=lead).select_related("submitted_by", "custom_form").order_by("-submitted_at"):
+                events.append({
+                    "id": f"form-{sub.id}",
+                    "type": "form",
+                    "title": "Form submitted",
+                    "detail": sub.custom_form.title if sub.custom_form_id else "Custom form",
+                    "actor": sub.submitted_by.get_full_name() or sub.submitted_by.username,
+                    "at": timezone.localtime(sub.submitted_at).isoformat(),
+                })
 
         for doc in LeadDocument.objects.filter(lead=lead).select_related("verified_by").order_by("-uploaded_at"):
             files = [label for label, field in (("GST", doc.gst_file), ("PAN", doc.pan_file), ("Cheque", doc.cheque_file)) if field]
@@ -2046,11 +2537,12 @@ class LeadViewSet(viewsets.ModelViewSet):
                     (doc.verified_by.get_full_name() or doc.verified_by.username)
                     if doc.verified_by_id else "Team"
                 ),
-                "at": doc.uploaded_at.isoformat(),
+                "at": timezone.localtime(doc.uploaded_at).isoformat(),
                 "meta": {"verification_status": doc.verification_status},
             })
 
         import re
+        tz = timezone.get_current_timezone()
         note_pat = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*(.*)$")
         call_pat = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*Call \(([^)]+)\)(?::\s*(.*))?$")
         if lead.notes:
@@ -2060,13 +2552,14 @@ class LeadViewSet(viewsets.ModelViewSet):
                     continue
                 call_m = call_pat.match(line)
                 if call_m:
+                    d_iso = timezone.make_aware(datetime.strptime(f"{call_m.group(1)} 12:00:00", "%Y-%m-%d %H:%M:%S"), tz).isoformat()
                     events.append({
                         "id": f"call-{call_m.group(1)}-{abs(hash(line)) % 10_000}",
                         "type": "call",
                         "title": f"Call · {call_m.group(2)}",
                         "detail": call_m.group(3) or "Phone contact logged",
                         "actor": lead.bdm.get_full_name() or lead.bdm.username,
-                        "at": f"{call_m.group(1)}T12:00:00",
+                        "at": d_iso,
                         "meta": {"outcome": call_m.group(2)},
                     })
                     continue
@@ -2074,13 +2567,14 @@ class LeadViewSet(viewsets.ModelViewSet):
                 if m and line.startswith(f"[{m.group(1)}] Call"):
                     continue
                 if m:
+                    d_iso = timezone.make_aware(datetime.strptime(f"{m.group(1)} 12:00:00", "%Y-%m-%d %H:%M:%S"), tz).isoformat()
                     events.append({
                         "id": f"note-{m.group(1)}-{abs(hash(line)) % 10_000}",
                         "type": "note",
                         "title": "Follow-up note",
                         "detail": m.group(2),
                         "actor": lead.bdm.get_full_name() or lead.bdm.username,
-                        "at": f"{m.group(1)}T12:00:00",
+                        "at": d_iso,
                     })
                 else:
                     events.append({
@@ -2089,11 +2583,70 @@ class LeadViewSet(viewsets.ModelViewSet):
                         "title": "Note",
                         "detail": line,
                         "actor": lead.bdm.get_full_name() or lead.bdm.username,
-                        "at": lead.updated_at.isoformat(),
+                        "at": timezone.localtime(lead.updated_at).isoformat(),
                     })
 
         events.sort(key=lambda e: e["at"], reverse=True)
-        return Response({"lead_id": lead.id, "events": events})
+        return events
+
+    @action(detail=True, methods=["get"])
+    def activity(self, request, pk=None):
+        lead = self.get_object()
+        return Response({"lead_id": lead.id, "events": self._build_activity_events(lead)})
+
+    @action(detail=True, methods=["get"])
+    def workspace(self, request, pk=None):
+        """
+        Single-window Lead payload for Mobile & Web: returns lead, custom form schema,
+        latest FormSubmission, FormSubmissionHistory, activity timeline, products, and VerificationWork in 1 API call.
+        """
+        lead = self.get_object()
+        form = getattr(lead.project, "custom_form", None)
+        if form is None:
+            form = CustomForm.objects.filter(project=lead.project, is_active=True).first()
+        sub = (
+            FormSubmission.objects.filter(lead=lead)
+            .select_related("submitted_by", "first_submitted_by", "last_updated_by", "custom_form")
+            .order_by("-submitted_at", "-id")
+            .first()
+        )
+        history = list(
+            FormSubmissionHistory.objects.filter(lead=lead)
+            .select_related("submitted_by", "custom_form")
+            .order_by("-submitted_at", "-id")[:30]
+        )
+        products = list(Product.objects.filter(project=lead.project, is_active=True).order_by("name"))
+        vw = (
+            VerificationWork.objects.filter(lead=lead)
+            .select_related(
+                "lead",
+                "lead__merchant",
+                "lead__project",
+                "lead__bdm",
+                "form_submission",
+                "form_submission__submitted_by",
+                "form_submission__first_submitted_by",
+                "form_submission__last_updated_by",
+                "document",
+                "assigned_to",
+                "assigned_by",
+            )
+            .order_by("-updated_at", "-id")
+            .first()
+        )
+        return Response({
+            "lead": LeadSerializer(lead, context={"request": request, "include_history": True}).data,
+            "custom_form": (
+                {**CustomFormSerializer(form).data, "schema": effective_form_schema(form)}
+                if form and form.is_active
+                else None
+            ),
+            "form_submission": FormSubmissionSerializer(sub).data if sub else None,
+            "submission_history": FormSubmissionHistorySerializer(history, many=True).data,
+            "activity": self._build_activity_events(lead),
+            "products": ProductSerializer(products, many=True).data,
+            "verification_work": VerificationWorkSerializer(vw).data if vw else None,
+        })
 
     @action(detail=True, methods=["post"])
     def form_submission(self, request, pk=None):
@@ -2106,7 +2659,7 @@ class LeadViewSet(viewsets.ModelViewSet):
                 {"detail": "No active custom form for this project. Ask admin to publish the form."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        answers = request.data.get("answers", {}) or {}
+        answers = dict(request.data.get("answers", {}) or {})
         schema = effective_form_schema(form)
         errors = validate_form_answers(schema, answers)
         if errors:
@@ -2120,22 +2673,30 @@ class LeadViewSet(viewsets.ModelViewSet):
 
         from .form_sync import sync_lead_form_data
 
-        sub = sync_lead_form_data(lead, answers, actor=request.user, form=form)
+        sub = sync_lead_form_data(
+            lead,
+            answers,
+            actor=request.user,
+            form=form,
+            bump_submitted_at=True,
+            preserve_submitter=False,
+            action=FormSubmissionHistory.Action.SUBMITTED,
+            meta={"source": "form_submission"},
+        )
         if not sub:
             return Response({"detail": "Could not save form submission."}, status=status.HTTP_400_BAD_REQUEST)
 
         from .workflow_views import ensure_verification_work_for_submission
 
         work = ensure_verification_work_for_submission(lead, sub, actor=request.user)
-        # Notify BDM's reporting chain + project admins to assign Ops
-        notify_ids = set(
-            User.objects.filter(role=User.Role.ADMIN, is_active_user=True).values_list("id", flat=True)[:10]
-        )
-        if request.user.organization_id:
+        # Notify BDM's reporting chain + THIS organization's Admins only (strict tenant isolation)
+        org_id = getattr(lead.project, "organization_id", None) or getattr(request.user, "organization_id", None)
+        notify_ids = set()
+        if org_id:
             notify_ids.update(
                 User.objects.filter(
                     role=User.Role.ADMIN,
-                    organization_id=request.user.organization_id,
+                    organization_id=org_id,
                     is_active_user=True,
                 ).values_list("id", flat=True)[:20]
             )
@@ -2174,9 +2735,11 @@ class LeadViewSet(viewsets.ModelViewSet):
                 visit.remarks = request.data["remarks"]
             visit.save()
 
+        lead.refresh_from_db()
         payload = FormSubmissionSerializer(sub).data
         payload["verification_work_id"] = work.id
         payload["verification_status"] = work.status
+        payload["lead"] = LeadSerializer(lead, context={"request": request, "include_history": True}).data
         return Response(payload)
 
 
@@ -2187,22 +2750,53 @@ class VisitViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = visits_for_user(self.request.user)
-        project_id = self.request.query_params.get("project")
+        user = self.request.user
+        qs = visits_for_user(user)
+        project_id = _parse_int(self.request.query_params.get("project"), "project")
         if project_id:
             qs = qs.filter(lead__project_id=project_id)
-        status_filter = self.request.query_params.get("status")
+        status_filter = (self.request.query_params.get("status") or "").strip()
         if status_filter:
             qs = qs.filter(status=status_filter)
-        upcoming = self.request.query_params.get("upcoming")
-        if upcoming == "1":
-            qs = qs.filter(status=LeadVisit.Status.SCHEDULED, scheduled_date__gte=date.today())
-        date_from = self.request.query_params.get("from")
-        date_to = self.request.query_params.get("to")
-        if date_from:
-            qs = qs.filter(scheduled_date__gte=date_from)
-        if date_to:
-            qs = qs.filter(scheduled_date__lte=date_to)
+        if _truthy(self.request.query_params.get("upcoming")):
+            qs = qs.filter(status=LeadVisit.Status.SCHEDULED, scheduled_date__gte=timezone.localdate())
+        if _truthy(self.request.query_params.get("today")):
+            qs = qs.filter(scheduled_date=timezone.localdate())
+        team_id = _parse_int(self.request.query_params.get("team"), "team")
+        if team_id:
+            team, m_ids = _resolve_team_scope(user, team_id)
+            if not team or m_ids is None:
+                return qs.none()
+            qs = qs.filter(lead__project_id=team.project_id).filter(
+                Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids)
+            )
+        manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(user, manager_id)
+            if not mgr:
+                return qs.none()
+            qs = qs.filter(Q(assigned_to_id__in=m_ids) | Q(lead__bdm_id__in=m_ids))
+        bdm_id = _parse_int(self.request.query_params.get("bdm"), "bdm")
+        if bdm_id:
+            bdm_obj = _resolve_bdm_scope(user, bdm_id)
+            if not bdm_obj:
+                return qs.none()
+            qs = qs.filter(Q(assigned_to_id=bdm_obj.id) | Q(lead__bdm_id=bdm_obj.id))
+        win = _resolve_date_window(self.request)
+        if win["from"]:
+            qs = qs.filter(scheduled_date__gte=win["from"])
+        if win["to"]:
+            qs = qs.filter(scheduled_date__lte=win["to"])
+        q = (self.request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(lead__merchant__name__icontains=q)
+                | Q(lead__merchant__mobile__icontains=q)
+                | Q(lead__merchant__city__icontains=q)
+                | Q(remarks__icontains=q)
+                | Q(assigned_to__first_name__icontains=q)
+                | Q(assigned_to__username__icontains=q)
+            )
         return qs.order_by("scheduled_date")
 
     def perform_create(self, serializer):
@@ -2233,7 +2827,17 @@ class TeamViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = teams_for_user(self.request.user).select_related("project", "manager").prefetch_related("members")
-        return filter_by_project(self.request, qs)
+        qs = filter_by_project(self.request, qs)
+        manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
+        if manager_id:
+            mgr, _ = _resolve_manager_scope(self.request.user, manager_id)
+            if not mgr:
+                return qs.none()
+            qs = qs.filter(manager_id=mgr.id)
+        q = (self.request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(name__icontains=q) | Q(project__name__icontains=q))
+        return qs
 
     def perform_update(self, serializer):
         if not can_manage_team(self.request.user):
@@ -2282,6 +2886,16 @@ class TeamViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Team project is outside your organization.")
         member_ids = list(team.members.values_list("id", flat=True))
         leads = leads_for_user(request.user).filter(project=team.project, bdm_id__in=member_ids)
+        win = _resolve_date_window(request)
+        if win["from"] or win["to"]:
+            df = "form_submissions__submitted_at" if win["date_field"] == "submitted" else "created_at"
+            leads = _apply_local_date_range(leads, df, win["from"], win["to"]).distinct()
+        bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        if bdm_id:
+            leads = leads.filter(bdm_id=bdm_id)
+        status_f = (request.query_params.get("status") or "").strip()
+        if status_f:
+            leads = leads.filter(status=status_f)
         total = leads.count()
         confirmed = leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
         leaderboard = (
@@ -2312,15 +2926,16 @@ class AdminManagersView(APIView):
             confirmed=Count("leads", filter=Q(leads__status=Lead.Status.ORDER_CONFIRMED)),
         )
         data = []
+        today = timezone.localdate()
         for m in managers:
-            team_leads = leads_for_user(m)
+            team_leads = _apply_lead_filters(request, leads_for_user(m), enforce_org_admin=False, allow_q=False)
             data.append({
                 "id": m.id,
                 "name": m.get_full_name() or m.username,
                 "role": m.role,
                 "lead_count": team_leads.count(),
                 "confirmed": team_leads.filter(status=Lead.Status.ORDER_CONFIRMED).count(),
-                "follow_ups_today": team_leads.filter(follow_up_date=date.today()).count(),
+                "follow_ups_today": team_leads.filter(follow_up_date=today).count(),
             })
         return Response(data)
 
@@ -2331,14 +2946,12 @@ class ManagerDashboardView(APIView):
     def get(self, request):
         if request.user.role not in (User.Role.ADMIN, User.Role.MANAGER, User.Role.TL):
             raise PermissionDenied("Manager/TL only.")
-        leads = filter_by_project(request, leads_for_user(request.user))
-        team_id = request.query_params.get("team")
-        if team_id:
-            team = Team.objects.filter(id=team_id).prefetch_related("members").first()
-            if team:
-                member_ids = list(team.members.values_list("id", flat=True))
-                leads = leads.filter(bdm_id__in=member_ids)
-        return Response(DashboardView._stats(leads) | DashboardView._workdesk(request))
+        leads = dashboard_filter_leads(request, leads_for_user(request.user))
+        return Response(
+            DashboardView._stats(leads)
+            | DashboardView._workdesk(request, filtered_leads=leads)
+            | DashboardView._filter_meta(request, leads)
+        )
 
 
 class ManagerDrilldownView(APIView):
@@ -2365,9 +2978,15 @@ class BulkJobView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, job_id):
-        job = BulkUploadJob.objects.get(id=job_id)
-        if not is_admin(request.user) and job.uploaded_by_id != request.user.id:
-            raise PermissionDenied("Not your upload job.")
+        job = BulkUploadJob.objects.select_related("project").filter(id=job_id).first()
+        if not job:
+            return Response({"detail": "Bulk upload job not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not is_superadmin(request.user):
+            if is_company_admin(request.user):
+                if getattr(job.project, "organization_id", None) != request.user.organization_id:
+                    raise PermissionDenied("Not your organization's upload job.")
+            elif job.uploaded_by_id != request.user.id:
+                raise PermissionDenied("Not your upload job.")
         return Response(BulkUploadJobSerializer(job).data)
 
 
@@ -2396,6 +3015,35 @@ class UserViewSet(viewsets.ModelViewSet):
         role = self.request.query_params.get("role")
         if role and role != User.Role.SUPERADMIN:
             qs = qs.filter(role=role)
+        team_id = _parse_int(self.request.query_params.get("team"), "team")
+        if team_id:
+            team, member_ids = _resolve_team_scope(actor, team_id)
+            if not team or member_ids is None:
+                return qs.none()
+            qs = qs.filter(id__in=member_ids)
+        manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(actor, manager_id)
+            if not mgr:
+                return qs.none()
+            qs = qs.filter(id__in=m_ids)
+        project_id = _parse_int(self.request.query_params.get("project"), "project")
+        if project_id:
+            if not user_can_access_project(actor, project_id):
+                return qs.none()
+            qs = qs.filter(
+                Q(assigned_projects__id=project_id)
+                | Q(reports_to__assigned_projects__id=project_id)
+            ).distinct()
+        q = (self.request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(username__icontains=q)
+                | Q(first_name__icontains=q)
+                | Q(last_name__icontains=q)
+                | Q(email__icontains=q)
+                | Q(mobile_number__icontains=q)
+            )
         return qs.order_by("role", "username")
 
     def get_serializer_class(self):
@@ -2514,10 +3162,10 @@ class AuditLogListView(APIView):
                 qs = qs.filter(actor__organization_id=oid)
         action = request.query_params.get("action")
         entity_type = request.query_params.get("entity_type")
-        actor = request.query_params.get("actor")
+        actor = _parse_int(request.query_params.get("actor"), "actor")
         q = (request.query_params.get("q") or "").strip()
-        date_from = request.query_params.get("from")
-        date_to = request.query_params.get("to")
+        date_from = _parse_date(request.query_params.get("from"), "from")
+        date_to = _parse_date(request.query_params.get("to"), "to")
         if action:
             qs = qs.filter(action__icontains=action)
         if entity_type:
@@ -2526,10 +3174,7 @@ class AuditLogListView(APIView):
             qs = qs.filter(actor_id=actor)
         if q:
             qs = qs.filter(Q(message__icontains=q) | Q(action__icontains=q) | Q(actor__username__icontains=q))
-        if date_from:
-            qs = qs.filter(created_at__date__gte=date_from)
-        if date_to:
-            qs = qs.filter(created_at__date__lte=date_to)
+        qs = _apply_local_date_range(qs, "created_at", date_from, date_to)
         qs = qs[:200]
         return Response(AuditLogSerializer(qs, many=True).data)
 
@@ -2567,11 +3212,46 @@ class FormSubmissionsRecentView(APIView):
         else:
             qs = qs.none()
 
-        project = request.query_params.get("project")
+        project = _parse_int(request.query_params.get("project"), "project")
         if project:
             qs = qs.filter(custom_form__project_id=project)
+        team_id = _parse_int(request.query_params.get("team"), "team")
+        if team_id:
+            team, m_ids = _resolve_team_scope(request.user, team_id)
+            if not team or m_ids is None:
+                qs = qs.none()
+            else:
+                qs = qs.filter(custom_form__project_id=team.project_id).filter(
+                    Q(submitted_by_id__in=m_ids) | Q(lead__bdm_id__in=m_ids)
+                )
+        manager_id = _parse_int(request.query_params.get("manager"), "manager")
+        if manager_id:
+            mgr, m_ids = _resolve_manager_scope(request.user, manager_id)
+            qs = qs.filter(Q(submitted_by_id__in=m_ids) | Q(lead__bdm_id__in=m_ids)) if mgr else qs.none()
+        bdm_id = _parse_int(request.query_params.get("bdm"), "bdm")
+        if bdm_id:
+            bdm_obj = _resolve_bdm_scope(request.user, bdm_id)
+            qs = qs.filter(lead__bdm_id=bdm_obj.id) if bdm_obj else qs.none()
+        submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
+        if submitted_by_id:
+            qs = qs.filter(
+                Q(submitted_by_id=submitted_by_id) | Q(first_submitted_by_id=submitted_by_id)
+            )
+        win = _resolve_date_window(request)
+        if win["from"] or win["to"]:
+            qs = _apply_local_date_range(qs, "submitted_at", win["from"], win["to"])
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(lead__merchant__name__icontains=q)
+                | Q(lead__merchant__mobile__icontains=q)
+                | Q(submitted_by__first_name__icontains=q)
+                | Q(submitted_by__username__icontains=q)
+                | Q(lead__bdm__first_name__icontains=q)
+            )
 
-        limit = min(int(request.query_params.get("limit") or 30), 100)
+        limit_raw = _parse_int(request.query_params.get("limit"), "limit")
+        limit = min(max(limit_raw or 30, 1), 100)
         rows = FormSubmissionSerializer(qs[:limit], many=True).data
         # Attach open verification work id when present
         from .models import VerificationWork
@@ -2645,3 +3325,94 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def read_all(self, request):
         Notification.objects.filter(user=request.user, is_read=False).update(is_read=True)
         return Response({"detail": "ok"})
+
+
+class MobileWorkspaceView(APIView):
+    """
+    Clean single-window Mobile API: returns user profile, active projects,
+    KPI dashboard, active custom form schema, products, filter options (teams/BDMs),
+    and filtered top leads in 1 HTTP request.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        projects = list(projects_for_user(user).filter(is_active=True).order_by("name"))
+        req_pid = _parse_int(request.query_params.get("project"), "project")
+        active_project = None
+        if req_pid:
+            active_project = next((p for p in projects if p.id == req_pid), None)
+        if active_project is None and projects:
+            active_project = projects[0]
+
+        leads_qs = leads_for_user(user).select_related(
+            "merchant", "bdm", "project", "product"
+        ).prefetch_related(
+            "documents",
+            "form_submissions",
+            "form_submissions__submitted_by",
+            "form_submissions__first_submitted_by",
+            "form_submissions__last_updated_by",
+        )
+        if active_project:
+            leads_qs = leads_qs.filter(project_id=active_project.id)
+        leads_qs = _apply_lead_filters(request, leads_qs, enforce_org_admin=False, allow_q=True)
+
+        dash_stats = DashboardView._stats(leads_qs)
+        dash_stats["filter_summary"] = _build_filter_summary(request, user)
+        form = None
+        products = []
+        if active_project:
+            form = CustomForm.objects.filter(project=active_project, is_active=True).first()
+            products = list(Product.objects.filter(project=active_project, is_active=True).order_by("name"))
+            if form:
+                dash_stats["project_form"] = {
+                    **CustomFormSerializer(form).data,
+                    "schema": effective_form_schema(form),
+                }
+
+        teams_payload = []
+        bdms_payload = []
+        if user.role in (User.Role.ADMIN, User.Role.SUPERADMIN, User.Role.MANAGER, User.Role.TL):
+            t_qs = teams_for_user(user).select_related("project").prefetch_related("members")
+            if active_project:
+                t_qs = t_qs.filter(project_id=active_project.id)
+            teams_payload = [
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "project": t.project_id,
+                    "members": list(t.members.values_list("id", flat=True)),
+                }
+                for t in t_qs.order_by("name")
+            ]
+            u_qs = users_for_user(user).filter(is_active_user=True).exclude(role=User.Role.SUPERADMIN)
+            bdms_payload = [
+                {
+                    "id": u.id,
+                    "name": u.get_full_name() or u.username,
+                    "username": u.username,
+                    "role": u.role,
+                }
+                for u in u_qs.order_by("first_name", "username")
+            ]
+
+        unread_count = Notification.objects.filter(user=user, is_read=False).count()
+        return Response({
+            "user": build_me_payload(user),
+            "projects": ProjectSerializer(projects, many=True).data,
+            "active_project_id": active_project.id if active_project else None,
+            "dashboard": dash_stats,
+            "custom_form": (
+                {**CustomFormSerializer(form).data, "schema": effective_form_schema(form)}
+                if form
+                else None
+            ),
+            "products": ProductSerializer(products, many=True).data,
+            "teams": teams_payload,
+            "bdms": bdms_payload,
+            "leads": LeadSerializer(leads_qs.order_by("-updated_at")[:30], many=True, context={"request": request}).data,
+            "unread_notifications": unread_count,
+            "server_time": timezone.localtime(timezone.now()).isoformat(),
+        })

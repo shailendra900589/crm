@@ -1,16 +1,63 @@
 import io
-from datetime import date
+import os
 
 from django.http import FileResponse
+from django.utils import timezone
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment, Font, PatternFill
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_excel_cell(value):
+    """Prevent spreadsheet formula injection and normalize cell values cleanly."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        return value
+    s = str(value)
+    if s.startswith(_FORMULA_PREFIXES):
+        return "'" + s
+    return s
+
+
+def _fmt_dt(dt):
+    """Format an aware datetime in configured local timezone (IST)."""
+    if not dt:
+        return ""
+    try:
+        return timezone.localtime(dt).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _user_label(user):
+    if not user:
+        return ""
+    return (user.get_full_name() or "").strip() or user.username
+
+
+def _latest_submission(lead):
+    """Read latest FormSubmission using prefetched relation first (avoids N+1 queries)."""
+    try:
+        cache = getattr(lead, "_prefetched_objects_cache", None)
+        if cache and "form_submissions" in cache:
+            subs = list(cache["form_submissions"])
+            if not subs:
+                return None
+            return max(subs, key=lambda s: (s.submitted_at.timestamp() if s.submitted_at else 0, s.id))
+        return lead.form_submissions.select_related(
+            "submitted_by", "first_submitted_by", "last_updated_by"
+        ).order_by("-submitted_at", "-id").first()
+    except Exception:
+        return None
 
 
 def _style_header(ws, cols):
     fill = PatternFill("solid", fgColor="1E3A8A")
     font = Font(color="FFFFFF", bold=True)
     for i, title in enumerate(cols, 1):
-        cell = ws.cell(1, i, title)
+        cell = ws.cell(1, i, _safe_excel_cell(title))
         cell.fill = fill
         cell.font = font
         cell.alignment = Alignment(horizontal="center")
@@ -20,7 +67,7 @@ def _style_header(ws, cols):
 def _autosize(ws):
     for col in ws.columns:
         width = max(len(str(c.value or "")) for c in col)
-        ws.column_dimensions[col[0].column_letter].width = min(max(width + 2, 12), 40)
+        ws.column_dimensions[col[0].column_letter].width = min(max(width + 2, 12), 42)
 
 
 def _answer_display(value):
@@ -37,8 +84,9 @@ def _form_columns_for_leads(leads):
     """Ordered unique form field columns from project forms + answers."""
     from .models import CustomForm
 
-    project_ids = {getattr(l, "project_id", None) for l in leads}
-    project_ids.discard(None)
+    project_ids = {
+        pid for pid in (getattr(l, "project_id", None) for l in leads) if isinstance(pid, int)
+    }
     forms = {
         f.project_id: f
         for f in CustomForm.objects.filter(project_id__in=project_ids or [-1]).only("project_id", "schema", "title")
@@ -51,7 +99,7 @@ def _form_columns_for_leads(leads):
         if not form:
             continue
         for field in form.schema or []:
-            if not isinstance(field, dict):
+            if not isinstance(field, dict) or field.get("type") == "step_break":
                 continue
             fid = field.get("field_id")
             if not fid or fid in seen:
@@ -72,73 +120,176 @@ def _form_columns_for_leads(leads):
     return columns
 
 
-def export_leads_xlsx(leads, filename="leads_export.xlsx"):
+def _filter_label_pairs(summary):
+    if not isinstance(summary, dict):
+        return []
+    pairs = []
+    if summary.get("project_name"):
+        pairs.append(("Project", summary["project_name"]))
+    if summary.get("team_name"):
+        pairs.append(("Team", summary["team_name"]))
+    if summary.get("bdm_name"):
+        pairs.append(("BDM", summary["bdm_name"]))
+    if summary.get("manager_name"):
+        pairs.append(("Manager", summary["manager_name"]))
+    if summary.get("status"):
+        pairs.append(("Status", summary["status"]))
+    if summary.get("submitted_by_name"):
+        pairs.append(("Submitted By", summary["submitted_by_name"]))
+    if summary.get("from") or summary.get("to") or summary.get("range"):
+        df = summary.get("date_field") or "created"
+        rng = summary.get("range")
+        if summary.get("from") or summary.get("to"):
+            pairs.append((f"Date ({df})", f"{summary.get('from') or '...'} to {summary.get('to') or '...'}"))
+        elif rng:
+            pairs.append((f"Date ({df})", str(rng)))
+    if summary.get("q"):
+        pairs.append(("Search", summary["q"]))
+    return pairs
+
+
+def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
     wb = Workbook()
-    ws = wb.active
+    ws = wb.active or wb.create_sheet("Leads")
     ws.title = "Leads"
     form_cols = _form_columns_for_leads(leads)
     headers = [
-        "ID", "Project", "Product", "Merchant", "Mobile", "Email", "Brand", "City",
-        "BDM", "Status", "Follow-up Date", "Notes", "Created At", "Updated At",
+        "ID",
+        "Project",
+        "Product",
+        "Merchant",
+        "Mobile",
+        "Email",
+        "Brand",
+        "City",
+        "BDM",
+        "Submitted By",
+        "Submitted At (IST)",
+        "First Submitted By",
+        "First Submitted At (IST)",
+        "Status",
+        "Follow-up Date",
+        "Notes",
+        "Created At (IST)",
+        "Updated At (IST)",
     ] + [label for _, label in form_cols]
     _style_header(ws, headers)
 
+    submissions_cache = {}
     for row, lead in enumerate(leads, 2):
+        sub = _latest_submission(lead)
+        submissions_cache[lead.id] = sub
+        first_by = (
+            _user_label(getattr(sub, "first_submitted_by", None) or getattr(sub, "submitted_by", None))
+            if sub
+            else ""
+        )
+        first_at = _fmt_dt(getattr(sub, "first_submitted_at", None) or getattr(sub, "submitted_at", None)) if sub else ""
         ws.cell(row, 1, lead.id)
-        ws.cell(row, 2, lead.project.name if lead.project_id else "")
-        ws.cell(row, 3, lead.product.name if lead.product_id else "")
-        ws.cell(row, 4, lead.merchant.name)
-        ws.cell(row, 5, lead.merchant.mobile)
-        ws.cell(row, 6, lead.merchant.email or "")
-        ws.cell(row, 7, lead.merchant.brand_name or "")
-        ws.cell(row, 8, lead.merchant.city or "")
-        ws.cell(row, 9, lead.bdm.get_full_name() or lead.bdm.username)
-        ws.cell(row, 10, lead.get_status_display())
-        ws.cell(row, 11, str(lead.follow_up_date) if lead.follow_up_date else "")
-        ws.cell(row, 12, lead.notes or "")
-        ws.cell(row, 13, lead.created_at.strftime("%Y-%m-%d %H:%M") if lead.created_at else "")
-        ws.cell(row, 14, lead.updated_at.strftime("%Y-%m-%d %H:%M") if lead.updated_at else "")
+        ws.cell(row, 2, _safe_excel_cell(lead.project.name if lead.project_id else ""))
+        ws.cell(row, 3, _safe_excel_cell(lead.product.name if lead.product_id else ""))
+        ws.cell(row, 4, _safe_excel_cell(lead.merchant.name))
+        ws.cell(row, 5, _safe_excel_cell(lead.merchant.mobile))
+        ws.cell(row, 6, _safe_excel_cell(lead.merchant.email or ""))
+        ws.cell(row, 7, _safe_excel_cell(lead.merchant.brand_name or ""))
+        ws.cell(row, 8, _safe_excel_cell(lead.merchant.city or ""))
+        ws.cell(row, 9, _safe_excel_cell(_user_label(lead.bdm)))
+        ws.cell(row, 10, _safe_excel_cell(_user_label(sub.submitted_by) if sub else ""))
+        ws.cell(row, 11, _fmt_dt(sub.submitted_at) if sub else "")
+        ws.cell(row, 12, _safe_excel_cell(first_by))
+        ws.cell(row, 13, first_at)
+        ws.cell(row, 14, _safe_excel_cell(lead.get_status_display()))
+        ws.cell(row, 15, str(lead.follow_up_date) if lead.follow_up_date else "")
+        ws.cell(row, 16, _safe_excel_cell(lead.notes or ""))
+        ws.cell(row, 17, _fmt_dt(lead.created_at))
+        ws.cell(row, 18, _fmt_dt(lead.updated_at))
         data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
         for i, (fid, _) in enumerate(form_cols):
-            ws.cell(row, 15 + i, _answer_display(data.get(fid)))
+            ws.cell(row, 19 + i, _safe_excel_cell(_answer_display(data.get(fid))))
 
     _autosize(ws)
 
-    # Dedicated sheet mirroring form field order / BDM answers
+    # Dedicated sheet mirroring form field order with exact submitter & IST timestamp
     ws2 = wb.create_sheet("Form Answers")
     form_headers = [
-        "Lead ID", "Project", "Merchant", "BDM", "Status", "Submitted At",
+        "Lead ID",
+        "Project",
+        "Merchant",
+        "Mobile",
+        "BDM",
+        "Submitted By",
+        "Submitted At (IST)",
+        "First Submitted By",
+        "First Submitted At (IST)",
+        "Last Updated By",
+        "Status",
     ] + [label for _, label in form_cols]
     _style_header(ws2, form_headers)
     r = 2
     for lead in leads:
+        sub = submissions_cache.get(lead.id)
         data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-        if not data and not getattr(lead, "form_submissions", None):
-            continue
-        sub = None
-        try:
-            sub = lead.form_submissions.order_by("-submitted_at").first()
-        except Exception:
-            sub = None
         answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or data
-        if not answers:
+        if not answers and sub is None:
             continue
+        submitter_name = _user_label(getattr(sub, "submitted_by", None)) if sub else _user_label(lead.bdm)
+        first_by_name = (
+            _user_label(getattr(sub, "first_submitted_by", None) or getattr(sub, "submitted_by", None))
+            if sub
+            else _user_label(lead.bdm)
+        )
+        last_by_name = (
+            _user_label(getattr(sub, "last_updated_by", None) or getattr(sub, "submitted_by", None))
+            if sub
+            else submitter_name
+        )
         ws2.cell(r, 1, lead.id)
-        ws2.cell(r, 2, lead.project.name if lead.project_id else "")
-        ws2.cell(r, 3, lead.merchant.name)
-        ws2.cell(r, 4, lead.bdm.get_full_name() or lead.bdm.username)
-        ws2.cell(r, 5, lead.get_status_display())
+        ws2.cell(r, 2, _safe_excel_cell(lead.project.name if lead.project_id else ""))
+        ws2.cell(r, 3, _safe_excel_cell(lead.merchant.name))
+        ws2.cell(r, 4, _safe_excel_cell(lead.merchant.mobile))
+        ws2.cell(r, 5, _safe_excel_cell(_user_label(lead.bdm)))
+        ws2.cell(r, 6, _safe_excel_cell(submitter_name))
+        ws2.cell(r, 7, _fmt_dt(sub.submitted_at) if sub and sub.submitted_at else _fmt_dt(lead.updated_at))
+        ws2.cell(r, 8, _safe_excel_cell(first_by_name))
         ws2.cell(
             r,
-            6,
-            sub.submitted_at.strftime("%Y-%m-%d %H:%M") if sub and sub.submitted_at else (
-                lead.updated_at.strftime("%Y-%m-%d %H:%M") if lead.updated_at else ""
-            ),
+            9,
+            _fmt_dt(sub.first_submitted_at or sub.submitted_at) if sub else _fmt_dt(lead.updated_at),
         )
+        ws2.cell(r, 10, _safe_excel_cell(last_by_name))
+        ws2.cell(r, 11, _safe_excel_cell(lead.get_status_display()))
         for i, (fid, _) in enumerate(form_cols):
-            ws2.cell(r, 7 + i, _answer_display(answers.get(fid)))
+            ws2.cell(r, 12 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
         r += 1
     _autosize(ws2)
+
+    # Append Submission History sheet if any FormSubmissionHistory exists
+    lead_ids = [lead.id for lead in leads if lead.id]
+    if lead_ids:
+        from .models import FormSubmissionHistory
+
+        history_rows = list(
+            FormSubmissionHistory.objects.filter(lead_id__in=lead_ids)
+            .select_related("lead", "lead__merchant", "lead__project", "custom_form", "submitted_by")
+            .order_by("-submitted_at", "-id")[:2000]
+        )
+        if history_rows:
+            ws3 = wb.create_sheet("Submission History")
+            _style_header(
+                ws3,
+                ["Lead ID", "Project", "Merchant", "Form", "Action", "By", "Submitted At (IST)", "Fields Filled"],
+            )
+            for idx, h in enumerate(history_rows, 2):
+                ans_count = sum(1 for v in (h.answers or {}).values() if v not in (None, "", [], {}))
+                ws3.cell(idx, 1, h.lead_id)
+                ws3.cell(idx, 2, _safe_excel_cell(h.lead.project.name if h.lead.project_id else ""))
+                ws3.cell(idx, 3, _safe_excel_cell(h.lead.merchant.name))
+                ws3.cell(idx, 4, _safe_excel_cell(h.custom_form.title if h.custom_form_id else ""))
+                ws3.cell(idx, 5, _safe_excel_cell(h.get_action_display()))
+                ws3.cell(idx, 6, _safe_excel_cell(_user_label(h.submitted_by)))
+                ws3.cell(idx, 7, _fmt_dt(h.submitted_at))
+                ws3.cell(idx, 8, ans_count)
+            _autosize(ws3)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -156,35 +307,39 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
     leads = leads or []
 
     # Summary
-    ws = wb.active
+    ws = wb.active or wb.create_sheet("Summary")
     ws.title = "Summary"
     _style_header(ws, ["Metric", "Value"])
     money = payload.get("money_metrics") or {}
-    summary_rows = [
-        ("Total Projects", payload.get("total_projects", 0)),
-        ("Active Projects", payload.get("active_projects", 0)),
-        ("Companies", payload.get("total_companies", 0)),
-        ("Products", payload.get("total_products", 0)),
-        ("Total Leads", payload.get("total_leads", 0)),
-        ("Orders Confirmed", payload.get("orders_confirmed", 0)),
-        ("Conversion Rate %", payload.get("conversion_rate", 0)),
-        ("Follow-ups Today", payload.get("follow_ups_due_today", 0)),
-        ("Overdue Follow-ups", payload.get("overdue_follow_ups", 0)),
-        ("Forms Filled Today", payload.get("forms_filled_today", 0)),
-        ("Visits Today", payload.get("visits_scheduled_today", 0)),
-        ("Amount Collected", money.get("total_collection", 0)),
-        ("Collection Pending", money.get("total_pending", 0)),
-    ]
+    summary = payload.get("filter_summary") or {}
+    summary_rows = [(f"Filter: {k}", v) for k, v in _filter_label_pairs(summary)]
+    summary_rows.extend(
+        [
+            ("Total Projects", payload.get("total_projects", 0)),
+            ("Active Projects", payload.get("active_projects", 0)),
+            ("Companies", payload.get("total_companies", 0)),
+            ("Products", payload.get("total_products", 0)),
+            ("Total Leads", payload.get("total_leads", 0)),
+            ("Orders Confirmed", payload.get("orders_confirmed", 0)),
+            ("Conversion Rate %", payload.get("conversion_rate", 0)),
+            ("Follow-ups Today", payload.get("follow_ups_due_today", 0)),
+            ("Overdue Follow-ups", payload.get("overdue_follow_ups", 0)),
+            ("Forms Filled Today", payload.get("forms_filled_today", 0)),
+            ("Visits Today", payload.get("visits_scheduled_today", 0)),
+            ("Amount Collected", money.get("total_collection", 0)),
+            ("Collection Pending", money.get("total_pending", 0)),
+        ]
+    )
     for i, (k, v) in enumerate(summary_rows, 2):
-        ws.cell(i, 1, k)
-        ws.cell(i, 2, v)
+        ws.cell(i, 1, _safe_excel_cell(k))
+        ws.cell(i, 2, _safe_excel_cell(v))
     _autosize(ws)
 
     # Projects
     ws = wb.create_sheet("Projects")
     _style_header(ws, ["Project", "Leads", "Confirmed", "Conversion %", "Status"])
     for i, p in enumerate(payload.get("project_stats") or [], 2):
-        ws.cell(i, 1, p.get("name"))
+        ws.cell(i, 1, _safe_excel_cell(p.get("name")))
         ws.cell(i, 2, p.get("lead_count", 0))
         ws.cell(i, 3, p.get("confirmed_count", 0))
         ws.cell(i, 4, p.get("conversion", 0))
@@ -195,9 +350,9 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
     ws = wb.create_sheet("Companies")
     _style_header(ws, ["Company", "City", "Project", "Leads", "Confirmed", "Conversion %"])
     for i, c in enumerate(payload.get("company_stats") or [], 2):
-        ws.cell(i, 1, c.get("name"))
-        ws.cell(i, 2, c.get("city") or "")
-        ws.cell(i, 3, c.get("project_name") or "")
+        ws.cell(i, 1, _safe_excel_cell(c.get("name")))
+        ws.cell(i, 2, _safe_excel_cell(c.get("city") or ""))
+        ws.cell(i, 3, _safe_excel_cell(c.get("project_name") or ""))
         ws.cell(i, 4, c.get("lead_count", 0))
         ws.cell(i, 5, c.get("confirmed_count", 0))
         ws.cell(i, 6, c.get("conversion", 0))
@@ -207,8 +362,8 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
     ws = wb.create_sheet("Products")
     _style_header(ws, ["Product", "Project", "Leads", "Confirmed", "Conversion %"])
     for i, p in enumerate(payload.get("product_stats") or [], 2):
-        ws.cell(i, 1, p.get("name"))
-        ws.cell(i, 2, p.get("project_name") or "")
+        ws.cell(i, 1, _safe_excel_cell(p.get("name")))
+        ws.cell(i, 2, _safe_excel_cell(p.get("project_name") or ""))
         ws.cell(i, 3, p.get("lead_count", 0))
         ws.cell(i, 4, p.get("confirmed_count", 0))
         ws.cell(i, 5, p.get("conversion", 0))
@@ -218,57 +373,68 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
     ws = wb.create_sheet("Disposition")
     _style_header(ws, ["Status", "Count"])
     for i, d in enumerate(payload.get("disposition") or [], 2):
-        ws.cell(i, 1, d.get("status"))
+        ws.cell(i, 1, _safe_excel_cell(d.get("status")))
         ws.cell(i, 2, d.get("count", 0))
     _autosize(ws)
 
-    # Form answers — exact BDM fill matching form field labels
+    # Form answers — exact submitter + BDM + IST submitted timestamps
     if leads:
         form_cols = _form_columns_for_leads(leads)
         ws = wb.create_sheet("Form Submissions")
         headers = [
-            "Lead ID", "Project", "Merchant", "City", "BDM", "Product", "Status", "Submitted At",
+            "Lead ID",
+            "Project",
+            "Merchant",
+            "Mobile",
+            "City",
+            "BDM",
+            "Submitted By",
+            "Submitted At (IST)",
+            "First Submitted By",
+            "First Submitted At (IST)",
+            "Product",
+            "Status",
         ] + [label for _, label in form_cols]
         _style_header(ws, headers)
         r = 2
         for lead in leads:
+            sub = _latest_submission(lead)
             data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-            sub = None
-            try:
-                subs = list(lead.form_submissions.all())
-                if subs:
-                    sub = max(
-                        subs,
-                        key=lambda s: s.submitted_at.timestamp() if s.submitted_at else 0,
-                    )
-            except Exception:
-                sub = None
             answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or data
-            if not answers:
+            if not answers and sub is None:
                 continue
+            submitter_name = _user_label(getattr(sub, "submitted_by", None)) if sub else _user_label(lead.bdm)
+            first_by_name = (
+                _user_label(getattr(sub, "first_submitted_by", None) or getattr(sub, "submitted_by", None))
+                if sub
+                else _user_label(lead.bdm)
+            )
             ws.cell(r, 1, lead.id)
-            ws.cell(r, 2, lead.project.name if lead.project_id else "")
-            ws.cell(r, 3, lead.merchant.name)
-            ws.cell(r, 4, lead.merchant.city or "")
-            ws.cell(r, 5, lead.bdm.get_full_name() or lead.bdm.username)
-            ws.cell(r, 6, lead.product.name if lead.product_id else "")
-            ws.cell(r, 7, lead.get_status_display())
+            ws.cell(r, 2, _safe_excel_cell(lead.project.name if lead.project_id else ""))
+            ws.cell(r, 3, _safe_excel_cell(lead.merchant.name))
+            ws.cell(r, 4, _safe_excel_cell(lead.merchant.mobile))
+            ws.cell(r, 5, _safe_excel_cell(lead.merchant.city or ""))
+            ws.cell(r, 6, _safe_excel_cell(_user_label(lead.bdm)))
+            ws.cell(r, 7, _safe_excel_cell(submitter_name))
+            ws.cell(r, 8, _fmt_dt(sub.submitted_at) if sub and sub.submitted_at else _fmt_dt(lead.updated_at))
+            ws.cell(r, 9, _safe_excel_cell(first_by_name))
             ws.cell(
                 r,
-                8,
-                sub.submitted_at.strftime("%Y-%m-%d %H:%M") if sub and sub.submitted_at else (
-                    lead.updated_at.strftime("%Y-%m-%d %H:%M") if lead.updated_at else ""
-                ),
+                10,
+                _fmt_dt(sub.first_submitted_at or sub.submitted_at) if sub else _fmt_dt(lead.updated_at),
             )
+            ws.cell(r, 11, _safe_excel_cell(lead.product.name if lead.product_id else ""))
+            ws.cell(r, 12, _safe_excel_cell(lead.get_status_display()))
             for i, (fid, _) in enumerate(form_cols):
-                ws.cell(r, 9 + i, _answer_display(answers.get(fid)))
+                ws.cell(r, 13 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
             r += 1
         _autosize(ws)
 
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
-    name = filename or f"crm_report_{date.today().isoformat()}.xlsx"
+    today_str = timezone.localdate().isoformat()
+    name = filename or f"crm_report_{today_str}.xlsx"
     return FileResponse(
         buf,
         as_attachment=True,
@@ -277,58 +443,118 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
     )
 
 
+def _find_unicode_font():
+    candidates = [
+        r"C:\Windows\Fonts\Nirmala.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _attach_pdf_fonts(pdf):
+    """Register Unicode TTF font when available; gracefully fall back to Helvetica."""
+    font_path = _find_unicode_font()
+    if font_path:
+        try:
+            pdf.add_font("UniFont", "", font_path)
+            pdf.add_font("UniFont", "B", font_path)
+            pdf.add_font("UniFont", "I", font_path)
+            return "UniFont", True
+        except Exception:
+            pass
+    return "Helvetica", False
+
+
+def _pdf_safe(val, unicode_enabled: bool, max_len: int | None = None) -> str:
+    s = "" if val is None else str(val)
+    s = s.replace("\r", " ").replace("\n", " ").strip()
+    if max_len is not None and len(s) > max_len:
+        s = s[: max(0, max_len - 1)] + "…"
+    if unicode_enabled:
+        return s
+    s = s.replace("₹", "Rs.").replace("·", "-").replace("—", "-").replace("–", "-")
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
 def export_admin_report_pdf(payload, filename=None, leads=None):
     from fpdf import FPDF
 
+    today_str = timezone.localdate().isoformat()
+
     class ReportPDF(FPDF):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.font_family_name, self.has_unicode = _attach_pdf_fonts(self)
+
+        def _font(self, style="", size=9):
+            self.set_font(self.font_family_name, style, size)
+
+        def _t(self, val, max_len=None):
+            return _pdf_safe(val, self.has_unicode, max_len=max_len)
+
         def header(self):
-            self.set_font("Helvetica", "B", 11)
+            self._font("B", 11)
             self.set_text_color(30, 64, 175)
             self.cell(0, 8, "Sales CRM - Performance Report", align="C", new_x="LMARGIN", new_y="NEXT")
-            self.set_font("Helvetica", "", 8)
+            self._font("", 8)
             self.set_text_color(120, 120, 120)
-            self.cell(0, 5, f"Generated {date.today().isoformat()}", align="C", new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 5, f"Generated {today_str} (IST)", align="C", new_x="LMARGIN", new_y="NEXT")
             self.ln(3)
 
         def footer(self):
             self.set_y(-12)
-            self.set_font("Helvetica", "I", 8)
+            self._font("I", 8)
             self.set_text_color(150, 150, 150)
             self.cell(0, 8, f"Page {self.page_no()}", align="C")
 
         def section(self, title):
             self.ln(4)
-            self.set_font("Helvetica", "B", 12)
+            self._font("B", 12)
             self.set_text_color(15, 23, 42)
-            self.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 8, self._t(title), new_x="LMARGIN", new_y="NEXT")
             self.set_draw_color(226, 232, 240)
             self.line(10, self.get_y(), 200, self.get_y())
             self.ln(3)
 
         def kv(self, label, value):
-            self.set_font("Helvetica", "", 9)
+            self._font("", 9)
             self.set_text_color(71, 85, 105)
-            self.cell(70, 6, str(label))
+            self.cell(70, 6, self._t(label))
             self.set_text_color(15, 23, 42)
-            self.set_font("Helvetica", "B", 9)
-            self.cell(0, 6, str(value), new_x="LMARGIN", new_y="NEXT")
+            self._font("B", 9)
+            self.cell(0, 6, self._t(value), new_x="LMARGIN", new_y="NEXT")
 
         def table(self, headers, rows, widths):
-            self.set_font("Helvetica", "B", 8)
+            self._font("B", 8)
             self.set_fill_color(30, 58, 138)
             self.set_text_color(255, 255, 255)
             for h, w in zip(headers, widths):
-                self.cell(w, 7, str(h), border=0, fill=True)
+                self.cell(w, 7, self._t(h, 24), border=0, fill=True)
             self.ln()
-            self.set_font("Helvetica", "", 8)
+            self._font("", 8)
             self.set_text_color(30, 41, 59)
             fill = False
             for row in rows:
                 if self.get_y() > 270:
                     self.add_page()
+                    self._font("B", 8)
+                    self.set_fill_color(30, 58, 138)
+                    self.set_text_color(255, 255, 255)
+                    for h, w in zip(headers, widths):
+                        self.cell(w, 7, self._t(h, 24), border=0, fill=True)
+                    self.ln()
+                    self._font("", 8)
+                    self.set_text_color(30, 41, 59)
                 self.set_fill_color(248, 250, 252)
                 for val, w in zip(row, widths):
-                    self.cell(w, 6, str(val)[:40], border=0, fill=fill)
+                    self.cell(w, 6, self._t(val, 40), border=0, fill=fill)
                 self.ln()
                 fill = not fill
 
@@ -337,12 +563,11 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
     pdf.add_page()
 
     summary = payload.get("filter_summary") or {}
-    if summary.get("project_name") or summary.get("from") or summary.get("to"):
+    filter_pairs = _filter_label_pairs(summary)
+    if filter_pairs:
         pdf.section("Active Filters")
-        if summary.get("project_name"):
-            pdf.kv("Project", summary["project_name"])
-        if summary.get("from") or summary.get("to"):
-            pdf.kv("Date range", f"{summary.get('from') or '...'} to {summary.get('to') or '...'}")
+        for fk, fv in filter_pairs:
+            pdf.kv(fk, fv)
 
     pdf.section("KPI Summary")
     money = payload.get("money_metrics") or {}
@@ -375,7 +600,7 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
                     p.get("conversion", 0),
                     "Active" if p.get("is_active") else "Inactive",
                 ]
-                for p in projects[:40]
+                for p in projects[:60]
             ],
             [55, 30, 35, 30, 30],
         )
@@ -393,7 +618,7 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
                     c.get("confirmed_count", 0),
                     c.get("conversion", 0),
                 ]
-                for c in companies[:40]
+                for c in companies[:60]
             ],
             [55, 35, 30, 35, 25],
         )
@@ -411,7 +636,7 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
                     p.get("confirmed_count", 0),
                     p.get("conversion", 0),
                 ]
-                for p in products[:40]
+                for p in products[:60]
             ],
             [50, 45, 30, 35, 20],
         )
@@ -425,88 +650,104 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
             [100, 40],
         )
 
-    # Compact form submissions preview (labels + first few answers)
     if leads:
-        filled = [l for l in leads if isinstance(l.custom_data, dict) and l.custom_data][:25]
+        filled = [l for l in leads if (isinstance(l.custom_data, dict) and l.custom_data) or _latest_submission(l)][:100]
         if filled:
-            form_cols = _form_columns_for_leads(filled)[:4]
+            form_cols = _form_columns_for_leads(filled)[:3]
             pdf.add_page()
-            pdf.section("Form Submissions (sample)")
-            headers = ["Merchant", "BDM"] + [lab for _, lab in form_cols]
-            widths = [50, 35] + [28] * len(form_cols)
+            pdf.section("Form Submissions")
+            headers = ["Merchant", "Submitted By", "Submitted At"] + [lab for _, lab in form_cols]
+            widths = [40, 32, 32] + [28] * len(form_cols)
             rows = []
             for lead in filled:
-                answers = lead.custom_data or {}
+                sub = _latest_submission(lead)
+                answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or (lead.custom_data or {})
+                sub_by = _user_label(sub.submitted_by) if sub else _user_label(lead.bdm)
+                sub_at = _fmt_dt(sub.submitted_at) if sub else _fmt_dt(lead.updated_at)
                 rows.append(
-                    [lead.merchant.name, lead.bdm.get_full_name() or lead.bdm.username]
+                    [lead.merchant.name, sub_by, sub_at]
                     + [_answer_display(answers.get(fid))[:28] for fid, _ in form_cols]
                 )
             pdf.table(headers, rows, widths)
 
     out = pdf.output()
-    buf = io.BytesIO(out if isinstance(out, (bytes, bytearray)) else out.encode("latin-1"))
+    buf = io.BytesIO(out if isinstance(out, (bytes, bytearray)) else out.encode("latin-1", "replace"))
     buf.seek(0)
-    name = filename or f"crm_report_{date.today().isoformat()}.pdf"
+    name = filename or f"crm_report_{today_str}.pdf"
     return FileResponse(buf, as_attachment=True, filename=name, content_type="application/pdf")
 
 
-def export_leads_pdf(leads, filename="leads_export.pdf"):
+def export_leads_pdf(leads, filename="leads_export.pdf", filter_summary=None):
     from fpdf import FPDF
 
-    rows = list(leads)[:500]
-    form_cols = _form_columns_for_leads(rows)[:5]
+    rows = list(leads)[:1000]
+    form_cols = _form_columns_for_leads(rows)[:4]
+    today_str = timezone.localdate().isoformat()
     pdf = FPDF(orientation="L", format="A4")
+    font_name, has_unicode = _attach_pdf_fonts(pdf)
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
-    pdf.set_font("Helvetica", "B", 14)
+    pdf.set_font(font_name, "B", 14)
     pdf.set_text_color(30, 64, 175)
     pdf.cell(0, 8, "Leads Export", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(font_name, "", 8)
     pdf.set_text_color(120, 120, 120)
-    pdf.cell(0, 5, f"Generated {date.today().isoformat()} · {len(rows)} records", new_x="LMARGIN", new_y="NEXT")
+    filter_pairs = _filter_label_pairs(filter_summary)
+    filter_line = f" | Filters: {', '.join(f'{k}: {v}' for k, v in filter_pairs)}" if filter_pairs else ""
+    pdf.cell(
+        0,
+        5,
+        _pdf_safe(f"Generated {today_str} (IST) - {len(rows)} records{filter_line}", has_unicode),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     pdf.ln(3)
 
-    headers = ["ID", "Project", "Merchant", "City", "BDM", "Status"] + [lab for _, lab in form_cols]
-    base_w = [14, 28, 40, 28, 30, 32]
-    form_w = [max(22, min(36, 180 // max(len(form_cols), 1)))] * len(form_cols)
+    headers = ["ID", "Project", "Merchant", "Mobile", "BDM", "Submitted By", "Submitted At", "Status"] + [
+        lab for _, lab in form_cols
+    ]
+    base_w = [12, 24, 34, 24, 24, 26, 28, 24]
+    rem = max(40, 275 - sum(base_w))
+    form_w = [max(20, min(32, rem // max(len(form_cols), 1)))] * len(form_cols)
     widths = base_w + form_w
-    pdf.set_font("Helvetica", "B", 7)
-    pdf.set_fill_color(30, 58, 138)
-    pdf.set_text_color(255, 255, 255)
-    for h, w in zip(headers, widths):
-        pdf.cell(w, 6, str(h)[:18], fill=True)
-    pdf.ln()
 
-    pdf.set_font("Helvetica", "", 7)
-    pdf.set_text_color(30, 41, 59)
+    def draw_header():
+        pdf.set_font(font_name, "B", 7)
+        pdf.set_fill_color(30, 58, 138)
+        pdf.set_text_color(255, 255, 255)
+        for h, w in zip(headers, widths):
+            pdf.cell(w, 6, _pdf_safe(h, has_unicode, 18), fill=True)
+        pdf.ln()
+        pdf.set_font(font_name, "", 7)
+        pdf.set_text_color(30, 41, 59)
+
+    draw_header()
     fill = False
     for lead in rows:
         if pdf.get_y() > 190:
             pdf.add_page()
-            pdf.set_font("Helvetica", "B", 7)
-            pdf.set_fill_color(30, 58, 138)
-            pdf.set_text_color(255, 255, 255)
-            for h, w in zip(headers, widths):
-                pdf.cell(w, 6, str(h)[:18], fill=True)
-            pdf.ln()
-            pdf.set_font("Helvetica", "", 7)
-            pdf.set_text_color(30, 41, 59)
+            draw_header()
         pdf.set_fill_color(248, 250, 252)
-        data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
+        sub = _latest_submission(lead)
+        data = (sub.answers if sub and isinstance(sub.answers, dict) else None) or (
+            lead.custom_data if isinstance(lead.custom_data, dict) else {}
+        )
         row = [
             lead.id,
             lead.project.name if lead.project_id else "",
             lead.merchant.name,
-            lead.merchant.city or "",
-            lead.bdm.get_full_name() or lead.bdm.username,
+            lead.merchant.mobile,
+            _user_label(lead.bdm),
+            _user_label(sub.submitted_by) if sub else "",
+            _fmt_dt(sub.submitted_at) if sub else "",
             lead.get_status_display(),
-        ] + [_answer_display(data.get(fid)) for fid, _ in form_cols]
+        ] + [_answer_display((data or {}).get(fid)) for fid, _ in form_cols]
         for val, w in zip(row, widths):
-            pdf.cell(w, 5.5, str(val)[:28], fill=fill)
+            pdf.cell(w, 5.5, _pdf_safe(val, has_unicode, 24), fill=fill)
         pdf.ln()
         fill = not fill
 
     out = pdf.output()
-    buf = io.BytesIO(out if isinstance(out, (bytes, bytearray)) else out.encode("latin-1"))
+    buf = io.BytesIO(out if isinstance(out, (bytes, bytearray)) else out.encode("latin-1", "replace"))
     buf.seek(0)
     return FileResponse(buf, as_attachment=True, filename=filename, content_type="application/pdf")

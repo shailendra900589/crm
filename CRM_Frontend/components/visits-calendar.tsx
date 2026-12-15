@@ -10,7 +10,9 @@ import {
   ChevronLeft,
   ChevronRight,
   MapPin,
+  Search,
   User,
+  X,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
@@ -47,9 +49,34 @@ export function VisitsCalendarPage() {
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
   const [selectedDay, setSelectedDay] = useState(() => toKey(today));
   const [statusFilter, setStatusFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQ, setSearchQ] = useState("");
   const [projectId, setLocalProject] = useState(() => getProjectId() || "");
 
-  useEffect(() => onProjectChange((id) => setLocalProject(id)), []);
+  useEffect(() => onProjectChange((id) => {
+    setLocalProject(id);
+    setTeamFilter("");
+    setBdmFilter("");
+  }), []);
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQ(searchInput.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const canTeam = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectId || "all"],
+    queryFn: () => api.teams(projectId ? { project: projectId } : undefined),
+    enabled: canTeam,
+  });
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "visits-filter"],
+    queryFn: () => api.users(),
+    enabled: canTeam,
+  });
 
   const bounds = useMemo(
     () => monthBounds(cursor.getFullYear(), cursor.getMonth()),
@@ -57,13 +84,16 @@ export function VisitsCalendarPage() {
   );
 
   const { data: visits = [], isLoading } = useQuery({
-    queryKey: ["visits", "calendar", bounds.from, bounds.to, statusFilter, projectId],
+    queryKey: ["visits", "calendar", bounds.from, bounds.to, statusFilter, teamFilter, bdmFilter, searchQ, projectId],
     queryFn: () =>
       api.visits({
         from: bounds.from,
         to: bounds.to,
         status: statusFilter || undefined,
-        project: projectId || undefined,
+        team: teamFilter || undefined,
+        bdm: bdmFilter || undefined,
+        q: searchQ || undefined,
+        project: projectId || "",
       }),
   });
 
@@ -158,17 +188,63 @@ export function VisitsCalendarPage() {
             Today
           </Button>
         </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900"
-        >
-          <option value="">All statuses</option>
-          <option value="scheduled">Scheduled</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-          <option value="missed">Missed</option>
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[180px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search lead, city, assignee…"
+              className="h-9 rounded-xl border border-slate-200 bg-white pl-8 pr-7 text-xs dark:border-slate-600 dark:bg-slate-900"
+            />
+            {searchInput && (
+              <button type="button" onClick={() => setSearchInput("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {canTeam && (
+            <>
+              <select
+                value={teamFilter}
+                onChange={(e) => { setTeamFilter(e.target.value); setBdmFilter(""); }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900"
+              >
+                <option value="">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <select
+                value={bdmFilter}
+                onChange={(e) => setBdmFilter(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900"
+              >
+                <option value="">All BDMs</option>
+                {users
+                  .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+                  .filter((u) => {
+                    const t = teams.find((x) => String(x.id) === teamFilter);
+                    return !t || !t.members.length || t.members.includes(u.id);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                  ))}
+              </select>
+            </>
+          )}
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900"
+          >
+            <option value="">All statuses</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="completed">Completed</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="missed">Missed</option>
+          </select>
+        </div>
       </div>
 
       <div className="grid gap-6 xl:grid-cols-3">

@@ -88,8 +88,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
             access: data['access'] as String,
             refresh: data['refresh'] as String,
           );
-      final me = await _api.get('/api/me/');
-      final user = CrmUser.fromJson(Map<String, dynamic>.from(me.data as Map));
+      final Map<String, dynamic> userMap;
+      if (data['user'] is Map) {
+        userMap = Map<String, dynamic>.from(data['user'] as Map);
+      } else {
+        final me = await _api.get('/api/me/');
+        userMap = Map<String, dynamic>.from(me.data as Map);
+      }
+      final user = CrmUser.fromJson(userMap);
       final denied = _accessDenied(user);
       if (denied != null) {
         await _ref.read(tokenStorageProvider).clear();

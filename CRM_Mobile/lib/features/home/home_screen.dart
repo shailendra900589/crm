@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/kpi_card.dart';
 import '../../core/widgets/lottie_box.dart';
+import '../../models/models.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/form_provider.dart';
 import '../../providers/project_provider.dart';
@@ -15,14 +16,17 @@ class HomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final user = ref.watch(authProvider).user;
-    final projects = ref.watch(projectsProvider);
+    final wsAsync = ref.watch(mobileWorkspaceProvider);
     final activeId = ref.watch(activeProjectProvider);
-    final dash = ref.watch(dashboardProvider);
-    final form = ref.watch(formSyncProvider);
+    final filter = ref.watch(homeFilterProvider);
     final workdesk = user?.isLeader == true ? 'Team Workdesk' : 'My Workdesk';
 
-    ref.listen(projectsProvider, (_, next) {
-      next.whenData((list) => ref.read(activeProjectProvider.notifier).ensureDefault(list));
+    ref.listen(mobileWorkspaceProvider, (_, next) {
+      next.whenData((ws) {
+        if (ws.projects.isNotEmpty) {
+          ref.read(activeProjectProvider.notifier).ensureDefault(ws.projects);
+        }
+      });
     });
 
     return Scaffold(
@@ -42,7 +46,7 @@ class HomeScreen extends ConsumerWidget {
         ),
         actions: [
           IconButton(
-            onPressed: () => ref.invalidate(dashboardProvider),
+            onPressed: () => ref.invalidate(mobileWorkspaceProvider),
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -50,65 +54,170 @@ class HomeScreen extends ConsumerWidget {
       body: RefreshIndicator(
         color: AppColors.ocean,
         onRefresh: () async {
-          ref.invalidate(dashboardProvider);
+          ref.invalidate(mobileWorkspaceProvider);
           await ref.read(formSyncProvider.notifier).refresh(force: true);
         },
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            Text(workdesk, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.ocean)),
-            const SizedBox(height: 10),
-            projects.when(
-              data: (list) {
-                if (list.isEmpty) return const Text('No projects assigned');
-                final selected =
-                    activeId != null && list.any((p) => p.id == activeId) ? activeId : list.first.id;
-                return DropdownButtonFormField<int>(
-                  key: ValueKey('project-$selected'),
-                  initialValue: selected,
-                  decoration: const InputDecoration(
-                    labelText: 'Active project',
-                    prefixIcon: Icon(Icons.folder_outlined),
-                  ),
-                  items: list.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
-                  onChanged: (v) {
-                    if (v != null) ref.read(activeProjectProvider.notifier).setProject(v);
-                  },
-                );
-              },
-              loading: () => const LinearProgressIndicator(),
-              error: (e, _) => Text('$e'),
-            ),
-            const SizedBox(height: 14),
-            form.when(
-              data: (f) => f == null
-                  ? const SizedBox.shrink()
-                  : Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppColors.mist,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.sync_rounded, color: AppColors.ocean, size: 18),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Form live · ${f.title}${f.updatedAt.isNotEmpty ? ' · v ${f.updatedAt.substring(0, 16)}' : ''}',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
+        child: wsAsync.when(
+          loading: () => ListView(
+            padding: const EdgeInsets.all(40),
+            children: const [Center(child: CircularProgressIndicator())],
+          ),
+          error: (e, _) => ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              const LottieBox(url: LottieBox.empty, height: 120),
+              Text('$e', textAlign: TextAlign.center),
+            ],
+          ),
+          data: (ws) {
+            final d = ws.dashboard;
+            final list = ws.projects;
+            final selected = activeId != null && list.any((p) => p.id == activeId)
+                ? activeId
+                : (ws.activeProjectId ?? (list.isNotEmpty ? list.first.id : null));
+            final f = ws.customForm;
+
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                Text(workdesk, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.ocean)),
+                const SizedBox(height: 10),
+                if (list.isEmpty)
+                  const Text('No projects assigned')
+                else
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('project-$selected'),
+                    initialValue: selected,
+                    decoration: const InputDecoration(
+                      labelText: 'Active project',
+                      prefixIcon: Icon(Icons.folder_outlined),
                     ),
-              loading: () => const SizedBox.shrink(),
-              error: (e, st) => const SizedBox.shrink(),
-            ),
-            const SizedBox(height: 14),
-            dash.when(
-              data: (d) {
-                return Column(
+                    items: list.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        ref.read(activeProjectProvider.notifier).setProject(v);
+                        ref.read(homeFilterProvider.notifier).state = filter.copyWith(clearTeam: true, clearBdm: true);
+                      }
+                    },
+                  ),
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final p in const [
+                        MapEntry('', 'All Dates'),
+                        MapEntry('today', 'Today'),
+                        MapEntry('7d', '7 Days'),
+                        MapEntry('this_month', 'This Month'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(p.value, style: const TextStyle(fontSize: 12)),
+                            selected: filter.range == p.key,
+                            onSelected: (_) {
+                              ref.read(homeFilterProvider.notifier).state = filter.copyWith(
+                                range: filter.range == p.key ? '' : p.key,
+                              );
+                            },
+                          ),
+                        ),
+                      if (filter.hasAny)
+                        ActionChip(
+                          avatar: const Icon(Icons.close_rounded, size: 16),
+                          label: const Text('Reset', style: TextStyle(fontSize: 12)),
+                          onPressed: () => ref.read(homeFilterProvider.notifier).state = const CrmFilterState(),
+                        ),
+                    ],
+                  ),
+                ),
+                if (ws.teams.isNotEmpty || ws.bdms.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      if (ws.teams.isNotEmpty)
+                        Expanded(
+                          child: DropdownButtonFormField<int?>(
+                            key: ValueKey('team-${filter.teamId}'),
+                            initialValue: ws.teams.any((t) => t.id == filter.teamId) ? filter.teamId : null,
+                            decoration: const InputDecoration(
+                              labelText: 'Team',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('All Teams')),
+                              ...ws.teams.map((t) => DropdownMenuItem<int?>(value: t.id, child: Text(t.name))),
+                            ],
+                            onChanged: (v) {
+                              final matched = ws.teams.where((t) => t.id == v).firstOrNull;
+                              final keepBdm = matched == null ||
+                                  matched.members.isEmpty ||
+                                  (filter.bdmId != null && matched.members.contains(filter.bdmId));
+                              ref.read(homeFilterProvider.notifier).state = filter.copyWith(
+                                teamId: v,
+                                clearTeam: v == null,
+                                clearBdm: !keepBdm,
+                              );
+                            },
+                          ),
+                        ),
+                      if (ws.teams.isNotEmpty && ws.bdms.isNotEmpty) const SizedBox(width: 8),
+                      if (ws.bdms.isNotEmpty)
+                        Expanded(
+                          child: () {
+                            final activeTeam = ws.teams.where((t) => t.id == filter.teamId).firstOrNull;
+                            final visibleBdms = activeTeam != null && activeTeam.members.isNotEmpty
+                                ? ws.bdms.where((b) => activeTeam.members.contains(b.id)).toList()
+                                : ws.bdms;
+                            return DropdownButtonFormField<int?>(
+                              key: ValueKey('bdm-${filter.teamId}-${filter.bdmId}'),
+                              initialValue: visibleBdms.any((b) => b.id == filter.bdmId) ? filter.bdmId : null,
+                              decoration: const InputDecoration(
+                                labelText: 'BDM',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              ),
+                              items: [
+                                const DropdownMenuItem<int?>(value: null, child: Text('All BDMs')),
+                                ...visibleBdms.map((b) => DropdownMenuItem<int?>(value: b.id, child: Text(b.name))),
+                              ],
+                              onChanged: (v) {
+                                ref.read(homeFilterProvider.notifier).state = filter.copyWith(
+                                  bdmId: v,
+                                  clearBdm: v == null,
+                                );
+                              },
+                            );
+                          }(),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 14),
+                if (f != null)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.mist,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.sync_rounded, color: AppColors.ocean, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Form live · ${f.title}${f.updatedAt.length >= 16 ? ' · v ${f.updatedAt.substring(0, 16)}' : ''}',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                Column(
                   children: [
                     Row(
                       children: [
@@ -176,7 +285,7 @@ class HomeScreen extends ConsumerWidget {
                       FilledButton.icon(
                         onPressed: () => context.go('/form'),
                         icon: const Icon(Icons.dynamic_form_rounded),
-                        label: const Text('Open onboarding form'),
+                        label: const Text('Start step-by-step onboarding'),
                       ),
                     const SizedBox(height: 10),
                     Row(
@@ -202,20 +311,10 @@ class HomeScreen extends ConsumerWidget {
                       ],
                     ),
                   ],
-                );
-              },
-              loading: () => const Padding(
-                padding: EdgeInsets.all(40),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (e, _) => Column(
-                children: [
-                  const LottieBox(url: LottieBox.empty, height: 120),
-                  Text('$e', textAlign: TextAlign.center),
-                ],
-              ),
-            ),
-          ],
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

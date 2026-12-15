@@ -27,9 +27,9 @@ MODULE_CATALOG = [
     {"key": "profile", "label": "Profile", "group": "Core", "default": True, "locked": True},
 ]
 
-ALL_MODULE_KEYS = [m["key"] for m in MODULE_CATALOG]
-LOCKED_MODULES = {m["key"] for m in MODULE_CATALOG if m.get("locked")}
-DEFAULT_COMMON_MODULES = [m["key"] for m in MODULE_CATALOG if m.get("default")]
+ALL_MODULE_KEYS = [str(m["key"]) for m in MODULE_CATALOG]
+LOCKED_MODULES = {str(m["key"]) for m in MODULE_CATALOG if m.get("locked")}
+DEFAULT_COMMON_MODULES: list[str] = [str(m["key"]) for m in MODULE_CATALOG if m.get("default")]
 
 
 def sanitize_modules(keys) -> list[str]:

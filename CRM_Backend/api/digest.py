@@ -5,6 +5,7 @@ from datetime import date
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
+from django.utils import timezone
 
 from .models import Lead, LeadVisit, Notification
 from .permissions import leads_for_user, my_assigned_visits
@@ -12,13 +13,15 @@ from .permissions import leads_for_user, my_assigned_visits
 User = get_user_model()
 
 
-def send_daily_digest(user_id=None):
-    """Send daily digest emails. Returns summary dict."""
+def send_daily_digest(user_id=None, organization_id=None):
+    """Send daily digest emails scoped by organization when specified. Returns summary dict."""
     if not getattr(settings, "DIGEST_ENABLED", True):
         return {"sent": 0, "skipped": 0, "errors": ["Digest disabled"], "detail": "disabled"}
 
-    today = date.today()
+    today = timezone.localdate()
     qs = User.objects.filter(is_active=True, is_active_user=True).exclude(email="")
+    if organization_id:
+        qs = qs.filter(organization_id=organization_id)
     if user_id:
         qs = qs.filter(id=user_id)
 

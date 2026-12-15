@@ -34,7 +34,7 @@ export function PackagesAdminView() {
     enabled: !!isSuper,
   });
 
-  const modules = catalog?.modules || [];
+  const modules = useMemo(() => catalog?.modules || [], [catalog?.modules]);
   const [selectedId, setSelectedId] = useState<number | "new" | null>(null);
   const [form, setForm] = useState<Partial<SubscriptionPackage>>(emptyForm());
 

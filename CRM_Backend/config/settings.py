@@ -86,17 +86,16 @@ try:
 except ImportError:
     CELERY_BEAT_SCHEDULE = {}
 
-# Email — Gmail SMTP (Trackbook CRM). Override via env if needed.
+# Email — configure via env (defaults safely disabled if credentials omitted).
 EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
-EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "hrms.p.lko@gmail.com")
-# Gmail app password (spaces optional in env)
-EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "lgtt ifsx febn nytu").replace(" ", "")
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "").replace(" ", "")
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "1") == "1"
 DEFAULT_FROM_EMAIL = os.getenv(
     "DEFAULT_FROM_EMAIL",
-    f"Trackbook CRM <{EMAIL_HOST_USER}>",
+    f"Trackbook CRM <{EMAIL_HOST_USER or 'noreply@crm.local'}>",
 )
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:3000")
 DIGEST_ENABLED = os.getenv("DIGEST_ENABLED", "1") == "1"
@@ -113,6 +112,8 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
+    # Allow ?format=xlsx / ?format=pdf on export endpoints without DRF 404 suffix overrides.
+    "URL_FORMAT_OVERRIDE": None,
 }
 
 SIMPLE_JWT = {

@@ -231,3 +231,398 @@ class TeamMemberManagementTests(TestCase):
         self.assertEqual(self._create_member(role=User.Role.MANAGER).status_code, 201)
         res = self.client.patch(f"/api/users/{self.other_bdm.id}/", {"first_name": "Edited"}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
+
+
+class DeepAuditRegressionTests(TestCase):
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from api.models import CustomForm, Organization
+
+        self.org_a = Organization.objects.create(
+            name="Org Alpha",
+            slug="org-alpha",
+            email="a@example.com",
+            status="active",
+            docs_verification_status="verified",
+            trial_ends_at=timezone.now() + timedelta(days=15),
+        )
+        self.org_b = Organization.objects.create(
+            name="Org Beta",
+            slug="org-beta",
+            email="b@example.com",
+            status="active",
+            docs_verification_status="verified",
+            trial_ends_at=timezone.now() + timedelta(days=15),
+        )
+        self.admin_a = User.objects.create_user(
+            username="adm_a", password="p", role=User.Role.ADMIN, organization=self.org_a, first_name="Admin", last_name="A"
+        )
+        self.mgr_a = User.objects.create_user(
+            username="mgr_a", password="p", role=User.Role.MANAGER, organization=self.org_a, reports_to=self.admin_a, first_name="Manager", last_name="A"
+        )
+        self.bdm_a = User.objects.create_user(
+            username="bdm_a", password="p", role=User.Role.BDM, organization=self.org_a, reports_to=self.mgr_a, first_name="BDM", last_name="A"
+        )
+        self.ops_a = User.objects.create_user(
+            username="ops_a", password="p", role=User.Role.OPS, organization=self.org_a, reports_to=self.admin_a, first_name="Ops", last_name="A"
+        )
+        self.admin_b = User.objects.create_user(
+            username="adm_b", password="p", role=User.Role.ADMIN, organization=self.org_b, first_name="Admin", last_name="B"
+        )
+        self.proj_a = Project.objects.create(
+            name="Alpha Proj", slug="alpha-proj", organization=self.org_a, fresh_direct_enabled=True
+        )
+        for u in (self.mgr_a, self.bdm_a, self.ops_a):
+            u.assigned_projects.add(self.proj_a)
+        self.form_a = CustomForm.objects.create(
+            project=self.proj_a,
+            title="Onboarding Form",
+            is_active=True,
+            schema=[
+                {"field_id": "shop_name", "label": "Shop Name", "type": "text", "required": True},
+                {"field_id": "notes_u", "label": "Notes", "type": "text", "required": False},
+                {"field_id": "photo", "label": "Shop Photo", "type": "file", "required": False},
+            ],
+        )
+        self.client = APIClient()
+
+    def test_atomic_lead_with_answers_and_history_preservation(self):
+        from api.models import FormSubmission, FormSubmissionHistory, Notification, VerificationWork
+
+        # Login returns unified user object cleanly in 1 request
+        r_login = self.client.post("/api/auth/login/", {"username": "bdm_a", "password": "p"}, format="json")
+        self.assertEqual(r_login.status_code, 200)
+        self.assertIn("user", r_login.data)
+        self.assertEqual(r_login.data["user"]["username"], "bdm_a")
+
+        # 1. Atomic lead creation + form submission + temp upload
+        self.client.force_authenticate(self.bdm_a)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        tmp_file = SimpleUploadedFile("shop.jpg", b"\xff\xd8\xff\xe0test", content_type="image/jpeg")
+        r_tmp = self.client.post(
+            "/api/leads/upload-temp-file/",
+            {"project": self.proj_a.id, "field_id": "photo", "file": tmp_file},
+            format="multipart",
+        )
+        self.assertEqual(r_tmp.status_code, 200, r_tmp.data)
+        self.assertEqual(Lead.objects.count(), 0)  # No orphan lead created!
+
+        r_create = self.client.post(
+            "/api/leads/",
+            {
+                "project": self.proj_a.id,
+                "merchant_name": "=1+1 Shop",
+                "merchant_mobile": "9876543210",
+                "city": "Lucknow",
+                "status": "interested",
+                "fresh_direct": True,
+                "answers": {"shop_name": "Alpha Store ₹500 रमेश", "photo": r_tmp.data["url"]},
+            },
+            format="json",
+        )
+        self.assertEqual(r_create.status_code, 201, r_create.data)
+        lead_id = r_create.data["id"]
+        self.assertEqual(r_create.data["submitted_by_name"], "BDM A")
+        self.assertIsNotNone(r_create.data["submitted_at"])
+        self.assertEqual(r_create.data["first_submitted_by_name"], "BDM A")
+        self.assertEqual(r_create.data["submission_count"], 1)
+
+        # Ensure Org B admin got ZERO notifications (tenant isolation)
+        self.assertEqual(Notification.objects.filter(user=self.admin_b).count(), 0)
+
+        # 2. Ops verification edit preserves original BDM submitter & date while recording history
+        sub = FormSubmission.objects.get(lead_id=lead_id)
+        orig_dt = sub.submitted_at
+        vw = VerificationWork.objects.get(lead_id=lead_id)
+        self.client.force_authenticate(self.admin_a)
+        self.client.post(
+            f"/api/verification-works/{vw.id}/assign/",
+            {"assigned_to": self.ops_a.id, "allow_edit": True},
+            format="json",
+        )
+        self.client.force_authenticate(self.ops_a)
+        r_ops_save = self.client.post(
+            f"/api/verification-works/{vw.id}/save-answers/",
+            {"answers": {"shop_name": "Alpha Store Verified"}},
+            format="json",
+        )
+        self.assertEqual(r_ops_save.status_code, 200, r_ops_save.data)
+        sub.refresh_from_db()
+        self.assertEqual(sub.submitted_by_id, self.bdm_a.id)
+        self.assertEqual(sub.first_submitted_by_id, self.bdm_a.id)
+        self.assertEqual(sub.submitted_at, orig_dt)
+        self.assertEqual(sub.last_updated_by_id, self.ops_a.id)
+        self.assertEqual(FormSubmissionHistory.objects.filter(lead_id=lead_id).count(), 2)
+
+        # 3. Manager PATCH /api/leads/<id>/ captures actor=mgr_a instead of None
+        self.client.force_authenticate(self.mgr_a)
+        r_patch = self.client.patch(
+            f"/api/leads/{lead_id}/",
+            {"custom_data": {"shop_name": "Alpha Store Final"}, "follow_up_date": None},
+            format="json",
+        )
+        self.assertEqual(r_patch.status_code, 200, r_patch.data)
+        sub.refresh_from_db()
+        self.assertEqual(sub.submitted_by_id, self.bdm_a.id)
+        self.assertEqual(sub.last_updated_by_id, self.mgr_a.id)
+        self.assertEqual(FormSubmissionHistory.objects.filter(lead_id=lead_id).count(), 3)
+
+        # 4. Single-window workspace & mobile bootstrap APIs return 200 cleanly
+        self.client.force_authenticate(self.bdm_a)
+        r_ws = self.client.get(f"/api/leads/{lead_id}/workspace/")
+        self.assertEqual(r_ws.status_code, 200)
+        self.assertEqual(len(r_ws.data["submission_history"]), 3)
+        self.assertIsNotNone(r_ws.data["verification_work"]["submitted_at"])
+
+        r_boot = self.client.get(f"/api/mobile/bootstrap/?project={self.proj_a.id}")
+        self.assertEqual(r_boot.status_code, 200)
+        self.assertEqual(r_boot.data["active_project_id"], self.proj_a.id)
+        self.assertEqual(len(r_boot.data["leads"]), 1)
+
+    def test_exports_work_with_format_param_ist_unicode_filters_and_formula_guard(self):
+        import io
+        import openpyxl
+        from django.utils import timezone
+
+        self.client.force_authenticate(self.bdm_a)
+        self.client.post(
+            "/api/leads/",
+            {
+                "project": self.proj_a.id,
+                "merchant_name": "=1+1 HijackTest",
+                "merchant_mobile": "9111122222",
+                "fresh_direct": True,
+                "answers": {"shop_name": "रमेश Store ₹500"},
+            },
+            format="json",
+        )
+        self.client.force_authenticate(self.admin_a)
+
+        # XLSX export with ?format=xlsx must return 200 (not 404!)
+        r_xlsx = self.client.get("/api/leads/export/?format=xlsx")
+        self.assertEqual(r_xlsx.status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(b"".join(r_xlsx.streaming_content)))
+        self.assertIn("Leads", wb.sheetnames)
+        self.assertIn("Form Answers", wb.sheetnames)
+        ws_leads = wb["Leads"]
+        headers = [c.value for c in ws_leads[1]]
+        self.assertIn("Submitted By", headers)
+        self.assertIn("Submitted At (IST)", headers)
+        self.assertEqual(ws_leads.cell(2, 4).value, "'=1+1 HijackTest")
+
+        # Export date filter respected cleanly
+        r_empty = self.client.get("/api/leads/export/?format=xlsx&from=2099-01-01&to=2099-01-02")
+        self.assertEqual(r_empty.status_code, 200)
+        wb_e = openpyxl.load_workbook(io.BytesIO(b"".join(r_empty.streaming_content)))
+        self.assertEqual(wb_e["Leads"].max_row, 1)
+
+        # PDF exports with ?format=pdf & Unicode Hindi/Rupee must NOT crash
+        r_pdf = self.client.get("/api/leads/export/?format=pdf")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertGreater(len(b"".join(r_pdf.streaming_content)), 500)
+
+        r_adm_xlsx = self.client.get("/api/admin/export/?format=xlsx")
+        self.assertEqual(r_adm_xlsx.status_code, 200)
+        r_adm_pdf = self.client.get("/api/admin/export/?format=pdf")
+        self.assertEqual(r_adm_pdf.status_code, 200)
+
+    def test_security_permissions_validation_and_suspended_login(self):
+        import asyncio
+        from channels.routing import URLRouter
+        from channels.testing import WebsocketCommunicator
+        from api.routing import websocket_urlpatterns
+
+        # Duplicate force="false" does NOT bypass 409, and force=True does NOT hijack merchant.name
+        self.client.force_authenticate(self.bdm_a)
+        r1 = self.client.post(
+            "/api/leads/",
+            {"project": self.proj_a.id, "merchant_name": "Original Store", "merchant_mobile": "9222233333", "fresh_direct": True},
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        lead_id = r1.data["id"]
+        r_dup_str = self.client.post(
+            "/api/leads/",
+            {"project": self.proj_a.id, "merchant_name": "Hijack Attempt", "merchant_mobile": "9222233333", "force": "false", "fresh_direct": True},
+            format="json",
+        )
+        self.assertEqual(r_dup_str.status_code, 409)
+        r_dup_force = self.client.post(
+            "/api/leads/",
+            {"project": self.proj_a.id, "merchant_name": "Hijack Attempt", "merchant_mobile": "9222233333", "force": True, "fresh_direct": True},
+            format="json",
+        )
+        self.assertEqual(r_dup_force.status_code, 201)
+        self.assertEqual(Lead.objects.get(id=lead_id).merchant.name, "Original Store")
+
+        # BDM/Ops cannot DELETE leads or directly create Merchants
+        self.assertEqual(self.client.delete(f"/api/leads/{lead_id}/").status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/merchants/", {"project": self.proj_a.id, "name": "Rogue", "mobile": "9333344444"}, format="json").status_code,
+            403,
+        )
+
+        # Invalid query params return 400 (never 500)
+        self.client.force_authenticate(self.admin_a)
+        self.assertEqual(self.client.get("/api/admin/dashboard/?from=not-a-date").status_code, 400)
+        self.assertEqual(self.client.get("/api/dashboard/?project=abc").status_code, 400)
+        self.assertEqual(self.client.get("/api/form-submissions/recent/?limit=abc").status_code, 400)
+
+        # HRMS sync endpoint properly lives on OrganizationViewSet (400 missing hrms_token, not 404)
+        r_sync = self.client.post(f"/api/organizations/{self.org_a.id}/sync-hrms-employees/", {}, format="json")
+        self.assertEqual(r_sync.status_code, 400)
+
+        # Suspended org blocks BDM and Admin login
+        self.org_a.status = "suspended"
+        self.org_a.save()
+        anon = APIClient()
+        self.assertEqual(anon.post("/api/auth/login/", {"username": "bdm_a", "password": "p"}, format="json").status_code, 401)
+        self.assertEqual(anon.post("/api/auth/login/", {"username": "adm_a", "password": "p"}, format="json").status_code, 401)
+
+        # Unauthenticated WebSocket rejected
+        async def check_ws():
+            comm = WebsocketCommunicator(URLRouter(websocket_urlpatterns), "/ws/dashboard/admin/")
+            connected, _ = await comm.connect()
+            await comm.disconnect()
+            return connected
+
+        self.assertFalse(asyncio.run(check_ws()))
+
+    def test_unified_filters_across_dashboard_reports_exports_visits_verification_and_mobile(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from django.utils import timezone
+        from api.models import LeadVisit, Merchant, SalesTarget, Team
+
+        bdm2 = User.objects.create_user(
+            username="bdm_a2", password="p", role=User.Role.BDM, organization=self.org_a, reports_to=self.mgr_a, first_name="BDM", last_name="Two"
+        )
+        bdm2.assigned_projects.add(self.proj_a)
+        team1 = Team.objects.create(name="Alpha Squad", project=self.proj_a, manager=self.mgr_a)
+        team1.members.add(self.bdm_a)
+
+        today = timezone.localdate()
+        m1 = Merchant.objects.create(project=self.proj_a, name="TeamOne Shop", mobile="9444400001", city="Delhi")
+        m2 = Merchant.objects.create(project=self.proj_a, name="TeamTwo Shop", mobile="9444400002", city="Mumbai")
+
+        self.client.force_authenticate(self.bdm_a)
+        r1 = self.client.post(
+            "/api/leads/",
+            {
+                "project": self.proj_a.id,
+                "merchant_name": "TeamOne Shop",
+                "merchant_mobile": "9444400001",
+                "city": "Delhi",
+                "status": "order_confirmed",
+                "follow_up_date": str(today),
+                "fresh_direct": True,
+                "answers": {"shop_name": "TeamOne Answers"},
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201, r1.data)
+        l1_id = r1.data["id"]
+
+        self.client.force_authenticate(bdm2)
+        r2 = self.client.post(
+            "/api/leads/",
+            {
+                "project": self.proj_a.id,
+                "merchant_name": "TeamTwo Shop",
+                "merchant_mobile": "9444400002",
+                "city": "Mumbai",
+                "status": "interested",
+                "follow_up_date": str(today + timedelta(days=3)),
+                "fresh_direct": True,
+                "answers": {"shop_name": "TeamTwo Answers"},
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201, r2.data)
+        l2_id = r2.data["id"]
+
+        LeadVisit.objects.create(lead_id=l1_id, assigned_to=self.bdm_a, scheduled_date=today, status="scheduled")
+        LeadVisit.objects.create(lead_id=l2_id, assigned_to=bdm2, scheduled_date=today + timedelta(days=2), status="completed")
+        SalesTarget.objects.create(user=self.bdm_a, project=self.proj_a, year=today.year, month=today.month, target_confirmed=5, target_leads=10)
+        SalesTarget.objects.create(user=bdm2, project=self.proj_a, year=today.year, month=today.month, target_confirmed=8, target_leads=20)
+
+        # Check Admin Dashboard filtered by Team, BDM, Status, Date Preset
+        self.client.force_authenticate(self.admin_a)
+        r_adm_team = self.client.get(f"/api/admin/dashboard/?team={team1.id}&range=today&date_field=submitted")
+        self.assertEqual(r_adm_team.status_code, 200)
+        self.assertEqual(r_adm_team.data["total_leads"], 1)
+        self.assertEqual(r_adm_team.data["orders_confirmed"], 1)
+        self.assertEqual(r_adm_team.data["filter_summary"]["team_name"], "Alpha Squad")
+        self.assertEqual(len(r_adm_team.data["team_stats"]), 1)
+        self.assertEqual(r_adm_team.data["team_stats"][0]["id"], self.bdm_a.id)
+
+        # Invalid/unknown team ID must return 0 leads (not unfiltered leak)
+        r_bad_team = self.client.get("/api/leads/?team=999999")
+        self.assertEqual(r_bad_team.status_code, 200)
+        self.assertEqual(r_bad_team.data["count"], 0)
+
+        # Filter Admin Dashboard & Performance Reports by BDM2 + Status
+        r_adm_bdm = self.client.get(f"/api/admin/dashboard/?bdm={bdm2.id}&status=interested")
+        self.assertEqual(r_adm_bdm.status_code, 200)
+        self.assertEqual(r_adm_bdm.data["total_leads"], 1)
+        self.assertEqual(r_adm_bdm.data["orders_confirmed"], 0)
+
+        r_rep = self.client.get(f"/api/reports/performance/?team={team1.id}&range=today")
+        self.assertEqual(r_rep.status_code, 200)
+        self.assertEqual(r_rep.data["summary"]["total_leads"], 1)
+        self.assertEqual(r_rep.data["filter_summary"]["team_name"], "Alpha Squad")
+
+        # Exports with Team + Date filters
+        r_exp = self.client.get(f"/api/admin/export/?format=pdf&team={team1.id}&range=today&date_field=submitted")
+        self.assertEqual(r_exp.status_code, 200)
+
+        # Visits, Verification Queue, Follow-ups, Users, Sales Targets all respect Team/BDM/q filters
+        r_vis = self.client.get(f"/api/visits/?team={team1.id}&today=1")
+        self.assertEqual(r_vis.status_code, 200)
+        self.assertEqual(len(r_vis.data), 1)
+
+        r_vw = self.client.get(f"/api/verification-works/?team={team1.id}&submitted_by={self.bdm_a.id}&range=today")
+        self.assertEqual(r_vw.status_code, 200)
+        self.assertEqual(len(r_vw.data), 1)
+
+        r_fu = self.client.get(f"/api/follow-ups/?bdm={bdm2.id}&q=TeamTwo")
+        self.assertEqual(r_fu.status_code, 200)
+        self.assertEqual(r_fu.data["counts"]["upcoming"], 1)
+
+        r_tgt = self.client.get(f"/api/sales-targets/?team={team1.id}&year={today.year}&month={today.month}")
+        self.assertEqual(r_tgt.status_code, 200)
+        self.assertEqual(len(r_tgt.data), 1)
+        self.assertEqual(r_tgt.data[0]["user"], self.bdm_a.id)
+
+        r_usr = self.client.get(f"/api/users/?team={team1.id}")
+        self.assertEqual(r_usr.status_code, 200)
+        self.assertEqual([u["id"] for u in r_usr.data], [self.bdm_a.id])
+
+        # Manager Dashboard & Mobile Bootstrap expose teams/bdms & apply filters in 1 request
+        self.client.force_authenticate(self.mgr_a)
+        r_mgr_dash = self.client.get(f"/api/dashboard/?project={self.proj_a.id}&team={team1.id}&range=today")
+        self.assertEqual(r_mgr_dash.status_code, 200)
+        self.assertEqual(r_mgr_dash.data["total_leads"], 1)
+
+        r_mob = self.client.get(f"/api/mobile/bootstrap/?project={self.proj_a.id}&team={team1.id}&bdm={self.bdm_a.id}&range=today")
+        self.assertEqual(r_mob.status_code, 200)
+        self.assertEqual(len(r_mob.data["teams"]), 1)
+        self.assertGreaterEqual(len(r_mob.data["bdms"]), 2)
+        self.assertEqual(r_mob.data["dashboard"]["total_leads"], 1)
+        self.assertEqual(len(r_mob.data["leads"]), 1)
+
+        # Ensure management commands ensure_superadmin & backfill_form_submissions run cleanly & preserve submitter
+        call_command("ensure_superadmin")
+        from api.models import FormSubmission, FormSubmissionHistory
+
+        before_sub = FormSubmission.objects.get(lead_id=l1_id)
+        before_hist = FormSubmissionHistory.objects.filter(lead_id=l1_id).count()
+        call_command("backfill_form_submissions")
+        before_sub.refresh_from_db()
+        self.assertEqual(FormSubmissionHistory.objects.filter(lead_id=l1_id).count(), before_hist)
+        self.assertEqual(before_sub.submitted_by_id, self.bdm_a.id)
+        self.assertTrue(Merchant.objects.filter(id=m1.id).exists() and Merchant.objects.filter(id=m2.id).exists())
+
+

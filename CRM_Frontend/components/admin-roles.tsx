@@ -41,7 +41,7 @@ export function AdminRolesPage() {
   const [error, setError] = useState("");
   const [flash, setFlash] = useState("");
 
-  const roles = data?.results || [];
+  const roles = useMemo(() => data?.results || [], [data?.results]);
   const catalog = useMemo(() => {
     const fromRole = roles[0]?.pages;
     if (fromRole?.length) {

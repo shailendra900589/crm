@@ -2,7 +2,25 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 
-def _broadcast(event):
+def _instance_org_id(instance):
+    oid = getattr(instance, "organization_id", None)
+    if oid:
+        return oid
+    proj = getattr(instance, "project", None)
+    if proj and getattr(proj, "organization_id", None):
+        return proj.organization_id
+    lead = getattr(instance, "lead", None)
+    if lead:
+        lproj = getattr(lead, "project", None)
+        if lproj and getattr(lproj, "organization_id", None):
+            return lproj.organization_id
+        bdm = getattr(lead, "bdm", None)
+        if bdm and getattr(bdm, "organization_id", None):
+            return bdm.organization_id
+    return None
+
+
+def _broadcast(event, *, organization_id=None):
     try:
         from asgiref.sync import async_to_sync
         from channels.layers import get_channel_layer
@@ -10,8 +28,10 @@ def _broadcast(event):
         layer = get_channel_layer()
         if not layer:
             return
-        for group in ("dashboard_admin", "dashboard_bdm", "dashboard_manager"):
-            async_to_sync(layer.group_send)(group, event)
+        if organization_id:
+            for scope in ("admin", "bdm", "manager"):
+                async_to_sync(layer.group_send)(f"org_{organization_id}_dashboard_{scope}", event)
+        async_to_sync(layer.group_send)("org_0_dashboard_admin", event)
         project_id = event.get("project_id")
         if project_id:
             async_to_sync(layer.group_send)(f"dashboard_project_{project_id}", event)
@@ -22,13 +42,21 @@ def _broadcast(event):
 def _notify_lead_watchers(lead, message, link=""):
     from .models import Notification, User
 
+    org_id = getattr(getattr(lead, "project", None), "organization_id", None) or getattr(
+        getattr(lead, "bdm", None), "organization_id", None
+    )
     watchers = {lead.bdm_id}
     if lead.bdm.reports_to_id:
         watchers.add(lead.bdm.reports_to_id)
         if lead.bdm.reports_to and lead.bdm.reports_to.reports_to_id:
             watchers.add(lead.bdm.reports_to.reports_to_id)
-    for admin_id in User.objects.filter(role=User.Role.ADMIN, is_active_user=True).values_list("id", flat=True):
-        watchers.add(admin_id)
+    if org_id:
+        for admin_id in User.objects.filter(
+            role=User.Role.ADMIN,
+            organization_id=org_id,
+            is_active_user=True,
+        ).values_list("id", flat=True):
+            watchers.add(admin_id)
     for uid in watchers:
         if uid:
             Notification.objects.create(user_id=uid, message=message, link=link)
@@ -93,9 +121,10 @@ def broadcast_change(sender, instance, **kwargs):
             meta={"lead_id": instance.lead_id, "status": instance.status},
         )
     elif sender == FormSubmission:
+        actor = getattr(instance, "last_updated_by", None) or instance.submitted_by
         _notify_lead_watchers(instance.lead, f"Form filled: {instance.lead.merchant.name}", "/dashboard")
         log_audit(
-            instance.submitted_by,
+            actor,
             action="form.submitted",
             entity_type="FormSubmission",
             entity_id=instance.id,
@@ -123,7 +152,7 @@ def broadcast_change(sender, instance, **kwargs):
         )
     elif sender == BulkUploadJob:
         log_audit(
-            None,
+            getattr(instance, "uploaded_by", None),
             action=f"bulk.{instance.status}",
             entity_type="BulkUploadJob",
             entity_id=instance.id,
@@ -131,10 +160,13 @@ def broadcast_change(sender, instance, **kwargs):
             meta={"project_id": getattr(instance, "project_id", None), "status": instance.status},
         )
 
-    _broadcast({
-        "type": "dashboard_update",
-        "model": sender.__name__,
-        "id": instance.id,
-        "project_id": project_id,
-        "job_id": instance.id if sender == BulkUploadJob else None,
-    })
+    _broadcast(
+        {
+            "type": "dashboard_update",
+            "model": sender.__name__,
+            "id": instance.id,
+            "project_id": project_id,
+            "job_id": instance.id if sender == BulkUploadJob else None,
+        },
+        organization_id=_instance_org_id(instance),
+    )

@@ -1,6 +1,6 @@
 "use client";
 
-import { DashboardFilters } from "@/components/dashboard-filters";
+import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { api, getProjectId, onProjectChange, type ReportFilters } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, Card, MetricCard } from "@/components/ui";
@@ -22,31 +22,31 @@ const STATUS_LABELS: Record<string, string> = {
 export function ReportsPage() {
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
   const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const { data: teams } = useQuery({
+  const canTeamFilter = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
+  const { data: teams = [] } = useQuery({
     queryKey: ["teams"],
-    queryFn: api.teams,
-    enabled: !!me && ["Admin", "Manager", "TL"].includes(me.role),
+    queryFn: () => api.teams(),
+    enabled: canTeamFilter,
+  });
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "reports-bdms"],
+    queryFn: () => api.users(),
+    enabled: canTeamFilter,
   });
 
   const [filters, setFilters] = useState<ReportFilters>(() => ({
     project: getProjectId() || undefined,
   }));
   const [exporting, setExporting] = useState(false);
-  const [teamFilter, setTeamFilter] = useState("");
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => onProjectChange((id) => {
-    setFilters((f) => ({ ...f, project: id || undefined }));
-    setTeamFilter("");
+    setFilters((f) => ({ ...f, project: id || undefined, team: "", bdm: "" }));
   }), []);
 
-  const queryFilters = useMemo(
-    () => ({ ...filters, team: teamFilter || undefined }),
-    [filters, teamFilter],
-  );
-
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ["reports-performance", queryFilters],
-    queryFn: () => api.reportsPerformance(queryFilters),
+    queryKey: ["reports-performance", filters],
+    queryFn: () => api.reportsPerformance(filters),
   });
 
   const { data: products } = useQuery({
@@ -57,6 +57,32 @@ export function ReportsPage() {
     queryKey: ["merchants", filters.project],
     queryFn: () => api.merchants(filters.project ? Number(filters.project) : undefined),
   });
+
+  const teamOptions = useMemo(
+    () =>
+      teams.map((t) => ({
+        id: t.id,
+        name: t.name,
+        extra: t.project_name,
+        project: t.project,
+        members: t.members,
+      })),
+    [teams],
+  );
+  const managerOptions = useMemo(
+    () =>
+      users
+        .filter((u) => ["Manager", "TL"].includes(u.role))
+        .map((u) => ({ id: u.id, name: u.first_name || u.username, extra: u.role })),
+    [users],
+  );
+  const bdmOptions = useMemo(
+    () =>
+      users
+        .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+        .map((u) => ({ id: u.id, name: u.first_name || u.username, extra: u.role })),
+    [users],
+  );
 
   const disposition = useMemo(
     () =>
@@ -79,12 +105,24 @@ export function ReportsPage() {
 
   const handleExport = async (fmt: "xlsx" | "pdf") => {
     setExporting(true);
+    setExportError("");
     try {
       await api.exportLeads({
+        project: filters.project ?? "",
         product: filters.product,
         company: filters.company,
+        from: filters.from,
+        to: filters.to,
+        range: filters.range,
+        date_field: filters.date_field,
+        team: filters.team,
+        bdm: filters.bdm,
+        manager: filters.manager,
+        status: filters.status,
         format: fmt,
       });
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : "Export failed");
     } finally {
       setExporting(false);
     }
@@ -92,6 +130,11 @@ export function ReportsPage() {
 
   return (
     <div className="space-y-6">
+      {exportError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
+          {exportError}
+        </div>
+      )}
       <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-violet-50 via-white to-indigo-50 p-6 shadow-sm sm:p-8">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-4">
@@ -127,35 +170,23 @@ export function ReportsPage() {
       <DashboardFilters
         filters={filters}
         onChange={(next) => {
+          const isAdminRole = me?.role === "Admin" || me?.role === "SuperAdmin";
           const pid = next.project || getProjectId() || "";
-          const scoped = { ...next, project: me?.role === "Admin" ? next.project : pid };
-          if (scoped.project) {
-            // keep shell in sync for non-admin
-          }
-          setFilters(scoped);
+          setFilters({ ...next, project: isAdminRole ? next.project : pid });
         }}
-        allowAllProjects={me?.role === "Admin"}
+        allowAllProjects={me?.role === "Admin" || me?.role === "SuperAdmin"}
+        showManager={me?.role === "Admin" || me?.role === "SuperAdmin" || me?.role === "Manager"}
+        showTeam={canTeamFilter}
+        showBdm={canTeamFilter}
+        showStatus
         projects={(projects || []).map((p) => ({ id: p.id, name: p.name }))}
         products={(products || []).map((p) => ({ id: p.id, name: p.name }))}
         companies={(companies || []).map((c) => ({ id: c.id, name: c.name, extra: c.city }))}
-        showManager={false}
+        managers={managerOptions}
+        teams={teamOptions}
+        bdms={bdmOptions}
       />
-
-      {me && ["Admin", "Manager", "TL"].includes(me.role) && (teams || []).length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-slate-500">Team</span>
-          <select
-            value={teamFilter}
-            onChange={(e) => setTeamFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">All teams</option>
-            {(teams || []).map((t) => (
-              <option key={t.id} value={t.id}>{t.name} ({t.project_name})</option>
-            ))}
-          </select>
-        </div>
-      )}
+      <FilterSummaryBanner summary={(data as { filter_summary?: import("@/lib/api").FilterSummary } | undefined)?.filter_summary} />
 
       {isLoading ? (
         <Card><p className="text-sm text-slate-400">Loading reports…</p></Card>

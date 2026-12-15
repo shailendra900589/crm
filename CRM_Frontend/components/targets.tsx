@@ -21,10 +21,20 @@ export function TargetsPage() {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [projectId, setProjectId] = useState(() => getProjectId() || "");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
 
-  useEffect(() => onProjectChange((id) => setProjectId(id)), []);
+  useEffect(() => onProjectChange((id) => {
+    setProjectId(id);
+    setTeamFilter("");
+  }), []);
 
   const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectId || "all"],
+    queryFn: () => api.teams(projectId ? { project: projectId } : undefined),
+    enabled: canManage,
+  });
   const { data: users = [] } = useQuery({
     queryKey: ["users-targets"],
     queryFn: () => api.users(),
@@ -36,12 +46,14 @@ export function TargetsPage() {
   );
 
   const { data: targets = [], isLoading, isFetching, refetch } = useQuery({
-    queryKey: ["sales-targets", year, month, projectId],
+    queryKey: ["sales-targets", year, month, projectId, teamFilter, bdmFilter],
     queryFn: () =>
       api.salesTargets({
         year,
         month,
         project: projectId || undefined,
+        team: teamFilter || undefined,
+        user: bdmFilter || undefined,
       }),
   });
 
@@ -135,7 +147,7 @@ export function TargetsPage() {
           </select>
           <select
             value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
+            onChange={(e) => { setProjectId(e.target.value); setTeamFilter(""); }}
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
           >
             <option value="">All projects (org-wide)</option>
@@ -143,6 +155,35 @@ export function TargetsPage() {
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
+          {canManage && (
+            <>
+              <select
+                value={teamFilter}
+                onChange={(e) => { setTeamFilter(e.target.value); setBdmFilter(""); }}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <select
+                value={bdmFilter}
+                onChange={(e) => setBdmFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">All BDMs</option>
+                {assignees
+                  .filter((u) => {
+                    const t = teams.find((x) => String(x.id) === teamFilter);
+                    return !t || !t.members.length || t.members.includes(u.id);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username} ({u.role})</option>
+                  ))}
+              </select>
+            </>
+          )}
         </div>
       </section>
 

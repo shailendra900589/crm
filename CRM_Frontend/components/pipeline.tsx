@@ -73,17 +73,45 @@ function emptyColumns(): Record<string, Lead[]> {
 export function PipelineBoard() {
   const qc = useQueryClient();
   const [projectId, setProjectId] = useState(() => getProjectId() || "");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [dragId, setDragId] = useState<number | null>(null);
   const [overStatus, setOverStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [moveError, setMoveError] = useState<string | null>(null);
   const draggingRef = useRef(false);
 
-  useEffect(() => onProjectChange((id) => setProjectId(id)), []);
+  useEffect(() => onProjectChange((id) => {
+    setProjectId(id);
+    setTeamFilter("");
+    setBdmFilter("");
+  }), []);
+
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const canTeam = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectId || "all"],
+    queryFn: () => api.teams(projectId ? { project: projectId } : undefined),
+    enabled: canTeam,
+  });
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "pipeline-filter"],
+    queryFn: () => api.users(),
+    enabled: canTeam,
+  });
 
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
-    queryKey: ["pipeline", projectId],
-    queryFn: api.pipeline,
+    queryKey: ["pipeline", projectId, teamFilter, bdmFilter, fromDate, toDate],
+    queryFn: () =>
+      api.pipeline({
+        project: projectId || undefined,
+        team: teamFilter || undefined,
+        bdm: bdmFilter || undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+      }),
   });
 
   const columns = useMemo(() => {
@@ -235,6 +263,50 @@ export function PipelineBoard() {
               </button>
             ) : null}
           </div>
+          {canTeam && (
+            <>
+              <select
+                value={teamFilter}
+                onChange={(e) => { setTeamFilter(e.target.value); setBdmFilter(""); }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <option value="">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <select
+                value={bdmFilter}
+                onChange={(e) => setBdmFilter(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <option value="">All BDMs</option>
+                {users
+                  .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+                  .filter((u) => {
+                    const t = teams.find((x) => String(x.id) === teamFilter);
+                    return !t || !t.members.length || t.members.includes(u.id);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                  ))}
+              </select>
+            </>
+          )}
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            title="From date"
+            className="h-9 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            title="To date"
+            className="h-9 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          />
           <button
             type="button"
             onClick={() => refetch()}

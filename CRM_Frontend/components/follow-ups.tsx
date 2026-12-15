@@ -2,7 +2,7 @@
 
 import { LogCallForm } from "@/components/log-call";
 import { Badge, Button, Card, Input } from "@/components/ui";
-import { api, type CallOutcome, type Lead } from "@/lib/api";
+import { api, getProjectId, onProjectChange, type CallOutcome, type Lead } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,23 +14,60 @@ import {
   Phone,
   PhoneCall,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type Tab = "overdue" | "due_today" | "upcoming";
 
 export function FollowUpsPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("overdue");
+  const [projectId, setProjectId] = useState(() => getProjectId() || "");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQ, setSearchQ] = useState("");
   const [rescheduleId, setRescheduleId] = useState<number | null>(null);
   const [logCallId, setLogCallId] = useState<number | null>(null);
   const [nextDate, setNextDate] = useState("");
   const [note, setNote] = useState("");
 
+  useEffect(() => onProjectChange((id) => {
+    setProjectId(id);
+    setTeamFilter("");
+    setBdmFilter("");
+  }), []);
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQ(searchInput.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const canTeam = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
+  const { data: projects = [] } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectId || "all"],
+    queryFn: () => api.teams(projectId ? { project: projectId } : undefined),
+    enabled: canTeam,
+  });
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "followups-filter"],
+    queryFn: () => api.users(),
+    enabled: canTeam,
+  });
+
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ["follow-ups"],
-    queryFn: api.followUpsHub,
+    queryKey: ["follow-ups", projectId, teamFilter, bdmFilter, searchQ],
+    queryFn: () =>
+      api.followUpsHub({
+        project: projectId || "",
+        team: teamFilter || undefined,
+        bdm: bdmFilter || undefined,
+        q: searchQ || undefined,
+      }),
   });
 
   const counts = data?.counts || { overdue: 0, due_today: 0, upcoming: 0 };
@@ -107,7 +144,7 @@ export function FollowUpsPage() {
         </div>
       </section>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <TabBtn active={tab === "overdue"} onClick={() => setTab("overdue")} count={counts.overdue} danger>
           <AlertTriangle className="h-4 w-4" /> Overdue
         </TabBtn>
@@ -117,6 +154,62 @@ export function FollowUpsPage() {
         <TabBtn active={tab === "upcoming"} onClick={() => setTab("upcoming")} count={counts.upcoming}>
           <CalendarDays className="h-4 w-4" /> Upcoming
         </TabBtn>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[170px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search merchant, city, BDM…"
+              className="h-9 rounded-xl border border-slate-200 bg-white pl-8 pr-7 text-xs dark:border-slate-700 dark:bg-slate-900"
+            />
+            {searchInput && (
+              <button type="button" onClick={() => setSearchInput("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <select
+            value={projectId}
+            onChange={(e) => { setProjectId(e.target.value); setTeamFilter(""); setBdmFilter(""); }}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+          >
+            <option value="">All projects</option>
+            {projects.filter((p) => p.is_active).map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+          {canTeam && (
+            <>
+              <select
+                value={teamFilter}
+                onChange={(e) => { setTeamFilter(e.target.value); setBdmFilter(""); }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <select
+                value={bdmFilter}
+                onChange={(e) => setBdmFilter(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="">All BDMs</option>
+                {users
+                  .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+                  .filter((u) => {
+                    const t = teams.find((x) => String(x.id) === teamFilter);
+                    return !t || !t.members.length || t.members.includes(u.id);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                  ))}
+              </select>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="space-y-3">

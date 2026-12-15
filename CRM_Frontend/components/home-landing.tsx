@@ -241,6 +241,7 @@ export function HomeLanding() {
             </ul>
           </div>
           <div className="overflow-hidden rounded-[2rem] border border-[#0B3D4A]/10 bg-white shadow-lg">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="https://images.unsplash.com/photo-1600880292203-757bb62b4baf?auto=format&fit=crop&w=1200&q=80"
               alt="Sales team collaborating"

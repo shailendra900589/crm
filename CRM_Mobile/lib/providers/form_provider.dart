@@ -57,26 +57,41 @@ final formSyncProvider =
   return FormSyncNotifier(ref);
 });
 
+final homeFilterProvider = StateProvider<CrmFilterState>((ref) => const CrmFilterState());
+final leadFilterProvider = StateProvider<CrmFilterState>((ref) => const CrmFilterState());
+
 final dashboardProvider = FutureProvider.autoDispose<DashboardData>((ref) async {
   final projectId = ref.watch(activeProjectProvider);
+  final filter = ref.watch(homeFilterProvider);
   final api = ref.watch(apiClientProvider);
   final res = await api.get(
     '/api/dashboard/',
-    query: projectId != null ? {'project': projectId} : null,
+    query: filter.toQuery(projectId: projectId),
   );
   return DashboardData.fromJson(Map<String, dynamic>.from(res.data as Map));
 });
 
-final leadsProvider = FutureProvider.autoDispose<List<LeadItem>>((ref) async {
+/// Single-call Mobile home workspace (supports project, date, team, BDM filters in 1 request).
+final mobileWorkspaceProvider = FutureProvider.autoDispose<MobileWorkspaceData>((ref) async {
   final projectId = ref.watch(activeProjectProvider);
+  final filter = ref.watch(homeFilterProvider);
   final api = ref.watch(apiClientProvider);
   final res = await api.get(
-    '/api/leads/',
-    query: {
-      'project': ?projectId,
-      'page': 1,
-    },
+    '/api/mobile/bootstrap/',
+    query: filter.toQuery(projectId: projectId),
   );
+  return MobileWorkspaceData.fromJson(Map<String, dynamic>.from(res.data as Map));
+});
+
+final leadsProvider = FutureProvider.autoDispose<List<LeadItem>>((ref) async {
+  final projectId = ref.watch(activeProjectProvider);
+  final filter = ref.watch(leadFilterProvider);
+  final api = ref.watch(apiClientProvider);
+  final q = {
+    ...filter.toQuery(projectId: projectId),
+    'page': 1,
+  };
+  final res = await api.get('/api/leads/', query: q);
   final raw = res.data;
   final list = raw is Map && raw['results'] is List
       ? raw['results'] as List

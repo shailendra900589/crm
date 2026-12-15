@@ -113,7 +113,10 @@ export function DocumentsPanel({
               </div>
               <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start">
                 {isImage(url) ? (
-                  <img src={url} alt={f.label} className="h-28 w-full max-w-[200px] rounded-xl border border-slate-200 object-cover" />
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={url} alt={f.label} className="h-28 w-full max-w-[200px] rounded-xl border border-slate-200 object-cover" />
+                  </>
                 ) : (
                   <div className="flex h-28 w-full max-w-[200px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50">
                     <FileText className="h-10 w-10 text-slate-300" />
@@ -155,7 +158,10 @@ export function DocumentsPanel({
               {url ? (
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                   {isImage(url) ? (
-                    <img src={url} alt={label} className="h-28 w-full max-w-[200px] rounded-xl border border-slate-200 object-cover" />
+                    <>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={url} alt={label} className="h-28 w-full max-w-[200px] rounded-xl border border-slate-200 object-cover" />
+                    </>
                   ) : (
                     <div className="flex h-28 w-full max-w-[200px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50">
                       <FileText className="h-10 w-10 text-slate-300" />
@@ -254,7 +260,10 @@ export function DocumentsPanel({
               <Button variant="outline" className="h-8 text-xs" onClick={() => setPreview(null)}>Close</Button>
             </div>
             {isImage(preview.url) ? (
-              <img src={preview.url} alt={preview.label} className="mx-auto max-h-[70vh] rounded-xl" />
+              <>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={preview.url} alt={preview.label} className="mx-auto max-h-[70vh] rounded-xl" />
+              </>
             ) : (
               <iframe src={preview.url} title={preview.label} className="h-[70vh] w-full rounded-xl border border-slate-200" />
             )}

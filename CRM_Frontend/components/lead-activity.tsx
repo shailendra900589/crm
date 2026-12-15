@@ -31,17 +31,18 @@ const COLOR: Record<string, string> = {
   call: "bg-sky-100 text-sky-700",
 };
 
-export function LeadActivityTimeline({ leadId }: { leadId: number }) {
+export function LeadActivityTimeline({ leadId, initialEvents }: { leadId: number; initialEvents?: LeadActivityEvent[] }) {
   const { data, isLoading } = useQuery({
     queryKey: ["lead-activity", leadId],
     queryFn: () => api.leadActivity(leadId),
+    enabled: !initialEvents,
   });
 
-  if (isLoading) {
+  if (isLoading && !initialEvents) {
     return <p className="py-8 text-center text-sm text-slate-400">Loading activity...</p>;
   }
 
-  const events = data?.events || [];
+  const events = initialEvents || data?.events || [];
   if (!events.length) {
     return (
       <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center">

@@ -1,13 +1,13 @@
 "use client";
 
 import { Badge, Button, Input } from "@/components/ui";
-import { api, type VerificationWork } from "@/lib/api";
+import { api, getProjectId, onProjectChange, type VerificationWork } from "@/lib/api";
 import { parseOptionCaptureKey } from "@/lib/form-fields";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ClipboardCheck, Play, RotateCcw, UserPlus, XCircle } from "lucide-react";
+import { CheckCircle2, ClipboardCheck, Play, RotateCcw, Search, UserPlus, X, XCircle } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export function VerificationQueueView() {
   const qc = useQueryClient();
@@ -18,18 +18,63 @@ export function VerificationQueueView() {
     refetchInterval: 15_000,
   });
   const [filter, setFilter] = useState<"open" | "mine" | "all">("open");
+  const [projectFilter, setProjectFilter] = useState(() =>
+    me?.role === "Admin" || me?.role === "SuperAdmin" ? "" : (getProjectId() || ""),
+  );
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
+  const [submittedByFilter, setSubmittedByFilter] = useState("");
+  const [dateField, setDateField] = useState<"submitted" | "created">("submitted");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [rangeFilter, setRangeFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQ, setSearchQ] = useState("");
+
+  useEffect(() => onProjectChange((id) => {
+    if (me?.role === "Admin" || me?.role === "SuperAdmin") return;
+    setProjectFilter(id);
+    setTeamFilter("");
+  }), [me?.role]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQ(searchInput.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const { data: projects = [] } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const canTeam = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectFilter || "all"],
+    queryFn: () => api.teams(projectFilter ? { project: projectFilter } : undefined),
+    enabled: canTeam,
+  });
   const { data: works, isLoading, refetch: refetchWorks } = useQuery({
-    queryKey: ["verification-works", filter],
+    queryKey: ["verification-works", filter, projectFilter, teamFilter, bdmFilter, submittedByFilter, dateField, fromDate, toDate, rangeFilter, searchQ],
     queryFn: () =>
-      api.verificationWorks(
-        filter === "mine" ? { mine: true } : filter === "open" ? { open: true } : undefined,
-      ),
+      api.verificationWorks({
+        ...(filter === "mine" ? { mine: true } : filter === "open" ? { open: true } : {}),
+        project: projectFilter || "",
+        team: teamFilter || undefined,
+        bdm: bdmFilter || undefined,
+        submitted_by: submittedByFilter || undefined,
+        date_field: (fromDate || toDate || rangeFilter) ? dateField : undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+        range: rangeFilter || undefined,
+        q: searchQ || undefined,
+      }),
     refetchInterval: 15_000,
   });
   const { data: assignees } = useQuery({
     queryKey: ["verification-assignees"],
     queryFn: api.verificationAssignees,
     enabled: !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role),
+  });
+  const { data: allUsers = [] } = useQuery({
+    queryKey: ["users", "verification-filters"],
+    queryFn: () => api.users(),
+    enabled: canTeam,
   });
 
   const [selected, setSelected] = useState<VerificationWork | null>(null);
@@ -143,26 +188,157 @@ export function VerificationQueueView() {
         </div>
       </section>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {([
-          ["open", "Needs action"],
-          ["mine", "Assigned to me"],
-          ["all", "All"],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setFilter(key)}
-            className={cn(
-              "rounded-full px-3.5 py-1.5 text-xs font-semibold transition",
-              filter === key
-                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
-            )}
+      <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center gap-2">
+          {([
+            ["open", "Needs action"],
+            ["mine", "Assigned to me"],
+            ["all", "All"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-xs font-semibold transition",
+                filter === key
+                  ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+          <div className="relative ml-auto min-w-[200px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search merchant, mobile, BDM, submitter…"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-7 text-xs outline-none focus:border-indigo-400 focus:bg-white dark:border-slate-700 dark:bg-slate-950"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                onClick={() => setSearchInput("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+          <select
+            value={projectFilter}
+            onChange={(e) => { setProjectFilter(e.target.value); setTeamFilter(""); }}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
           >
-            {label}
-          </button>
-        ))}
+            <option value="">All projects</option>
+            {projects.filter((p) => p.is_active).map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+          {canTeam && (
+            <>
+              <select
+                value={teamFilter}
+                onChange={(e) => setTeamFilter(e.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <select
+                value={bdmFilter}
+                onChange={(e) => setBdmFilter(e.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">All BDMs</option>
+                {allUsers
+                  .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+                  .filter((u) => {
+                    const t = teams.find((x) => String(x.id) === teamFilter);
+                    return !t || !t.members.length || t.members.includes(u.id);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                  ))}
+              </select>
+              <select
+                value={submittedByFilter}
+                onChange={(e) => setSubmittedByFilter(e.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">Submitted by</option>
+                {allUsers.map((u) => (
+                  <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                ))}
+              </select>
+            </>
+          )}
+          <select
+            value={dateField}
+            onChange={(e) => setDateField(e.target.value as "submitted" | "created")}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          >
+            <option value="submitted">Submitted date</option>
+            <option value="created">Queued date</option>
+          </select>
+          {(["today", "7d", "this_month"] as const).map((rk) => (
+            <button
+              key={rk}
+              type="button"
+              onClick={() => {
+                setRangeFilter(rangeFilter === rk ? "" : rk);
+                setFromDate("");
+                setToDate("");
+              }}
+              className={cn(
+                "h-9 rounded-lg border px-2.5 text-xs font-semibold transition",
+                rangeFilter === rk
+                  ? "border-indigo-500 bg-indigo-600 text-white"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300",
+              )}
+            >
+              {rk === "today" ? "Today" : rk === "7d" ? "7D" : "Month"}
+            </button>
+          ))}
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => { setFromDate(e.target.value); setRangeFilter(""); }}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => { setToDate(e.target.value); setRangeFilter(""); }}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          {(projectFilter || teamFilter || bdmFilter || submittedByFilter || fromDate || toDate || rangeFilter || searchQ) && (
+            <button
+              type="button"
+              onClick={() => {
+                setProjectFilter("");
+                setTeamFilter("");
+                setBdmFilter("");
+                setSubmittedByFilter("");
+                setFromDate("");
+                setToDate("");
+                setRangeFilter("");
+                setSearchInput("");
+                setSearchQ("");
+              }}
+              className="inline-flex h-9 items-center gap-1 px-2 text-xs font-medium text-slate-500 hover:text-slate-800"
+            >
+              <X className="h-3.5 w-3.5" /> Reset
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -196,8 +372,9 @@ export function VerificationQueueView() {
                   </div>
                   <p className="mt-1 text-xs text-slate-500">
                     {w.lead_name} · {w.project_name || "—"}
-                    {(w.submitted_by_name || w.bdm_name) ? ` · BDM ${w.submitted_by_name || w.bdm_name}` : ""}
-                    {w.assigned_to_name ? ` · ${w.assigned_to_name}` : " · Unassigned"}
+                    {(w.submitted_by_name || w.bdm_name) ? ` · Submitted by ${w.submitted_by_name || w.bdm_name}` : ""}
+                    {w.submitted_at ? ` (${new Date(w.submitted_at).toLocaleString()})` : ""}
+                    {w.assigned_to_name ? ` · Assigned: ${w.assigned_to_name}` : " · Unassigned"}
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
@@ -237,6 +414,10 @@ export function VerificationQueueView() {
                   {selected.lead_name}
                   {(selected.submitted_by_name || selected.bdm_name)
                     ? ` · Submitted by ${selected.submitted_by_name || selected.bdm_name}`
+                    : ""}
+                  {selected.submitted_at ? ` · ${new Date(selected.submitted_at).toLocaleString()}` : ""}
+                  {selected.first_submitted_by_name && selected.first_submitted_by_name !== selected.submitted_by_name
+                    ? ` (First: ${selected.first_submitted_by_name}${selected.first_submitted_at ? ` @ ${new Date(selected.first_submitted_at).toLocaleString()}` : ""})`
                     : ""}
                   {" · "}
                   {selected.status === "done" ? "Approved" : selected.status_display}

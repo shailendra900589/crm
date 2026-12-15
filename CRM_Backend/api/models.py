@@ -275,6 +275,21 @@ class FormSubmission(models.Model):
     custom_form = models.ForeignKey(CustomForm, on_delete=models.CASCADE, related_name="submissions")
     lead = models.ForeignKey("Lead", on_delete=models.CASCADE, related_name="form_submissions")
     submitted_by = models.ForeignKey(User, on_delete=models.CASCADE)
+    first_submitted_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="first_form_submissions",
+    )
+    first_submitted_at = models.DateTimeField(null=True, blank=True)
+    last_updated_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="updated_form_submissions",
+    )
     answers = models.JSONField(default=dict)
     submitted_at = models.DateTimeField(default=timezone.now)
 
@@ -282,6 +297,45 @@ class FormSubmission(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["lead", "custom_form"], name="uniq_formsubmission_lead_form"),
         ]
+
+
+class FormSubmissionHistory(models.Model):
+    """Append-only log of every form submit/update so creator & timestamps are never lost."""
+
+    class Action(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        UPDATED = "updated", "Updated"
+        VERIFICATION_EDIT = "verification_edit", "Verification edit"
+        FILE_UPLOAD = "file_upload", "File upload"
+        DOCUMENT_UPLOAD = "document_upload", "Document upload"
+        BULK_UPLOAD = "bulk_upload", "Bulk upload"
+
+    submission = models.ForeignKey(
+        FormSubmission,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="history",
+    )
+    lead = models.ForeignKey("Lead", on_delete=models.CASCADE, related_name="submission_history")
+    custom_form = models.ForeignKey(CustomForm, on_delete=models.CASCADE, related_name="submission_history")
+    submitted_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="form_submission_events",
+    )
+    action = models.CharField(max_length=32, choices=Action.choices, default=Action.SUBMITTED, db_index=True)
+    answers = models.JSONField(default=dict)
+    meta = models.JSONField(default=dict, blank=True)
+    submitted_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-submitted_at", "-id"]
+
+    def __str__(self):
+        return f"Lead #{self.lead_id} · {self.action} @ {self.submitted_at}"
 
 
 class BulkUploadJob(models.Model):

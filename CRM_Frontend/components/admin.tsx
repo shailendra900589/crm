@@ -71,11 +71,25 @@ export function AdminPanel() {
     enabled: !!drillManager,
   });
   const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", filters.project || "all"],
+    queryFn: () => api.teams(filters.project ? { project: filters.project } : undefined),
+  });
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "filter-bdms"],
+    queryFn: () => api.users(),
+  });
   const { data: recentForms } = useQuery({
-    queryKey: ["form-submissions-recent", filters.project || "all"],
+    queryKey: ["form-submissions-recent", filters.project || "all", filters.team || "", filters.bdm || "", filters.from || "", filters.to || "", filters.range || ""],
     queryFn: () =>
       api.formSubmissionsRecent({
         project: filters.project ? Number(filters.project) : undefined,
+        team: filters.team || undefined,
+        bdm: filters.bdm || undefined,
+        manager: filters.manager || undefined,
+        from: filters.from || undefined,
+        to: filters.to || undefined,
+        range: filters.range || undefined,
         limit: 12,
       }),
     refetchInterval: 15_000,
@@ -89,10 +103,28 @@ export function AdminPanel() {
     queryFn: () => api.merchants(filters.project ? Number(filters.project) : undefined),
   });
 
-  const projectStats = stats?.project_stats || [];
+  const projectStats = useMemo(() => stats?.project_stats || [], [stats?.project_stats]);
   const companyStats = stats?.company_stats || [];
   const productStats = stats?.product_stats || [];
   const teamStats = stats?.team_stats || [];
+  const bdmOptions = useMemo(
+    () =>
+      users
+        .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+        .map((u) => ({ id: u.id, name: u.first_name || u.username, extra: u.role })),
+    [users],
+  );
+  const teamOptions = useMemo(
+    () =>
+      teams.map((t) => ({
+        id: t.id,
+        name: t.name,
+        extra: t.project_name,
+        project: t.project,
+        members: t.members,
+      })),
+    [teams],
+  );
   const disposition = useMemo(
     () =>
       (stats?.disposition || []).map((d) => ({
@@ -177,8 +209,11 @@ export function AdminPanel() {
                   disabled={exporting || isFetching}
                   onClick={async () => {
                     setExporting(true);
+                    setDigestMsg("");
                     try {
                       await api.exportAdminReport(filters, "xlsx");
+                    } catch (e) {
+                      setDigestMsg(e instanceof Error ? e.message : "Excel export failed");
                     } finally {
                       setExporting(false);
                     }
@@ -192,8 +227,11 @@ export function AdminPanel() {
                   disabled={exporting}
                   onClick={async () => {
                     setExporting(true);
+                    setDigestMsg("");
                     try {
                       await api.exportAdminReport(filters, "pdf");
+                    } catch (e) {
+                      setDigestMsg(e instanceof Error ? e.message : "PDF export failed");
                     } finally {
                       setExporting(false);
                     }
@@ -232,11 +270,16 @@ export function AdminPanel() {
               filters={filters}
               onChange={setFilters}
               allowAllProjects
+              showTeam
+              showBdm
+              showStatus
               className="border-slate-700 bg-slate-950 shadow-none"
               projects={(projects || []).filter((p) => p.is_active).map((p) => ({ id: p.id, name: p.name }))}
               products={(products || []).map((p) => ({ id: p.id, name: p.name, extra: p.project_name }))}
               companies={(companies || []).map((c) => ({ id: c.id, name: c.name, extra: c.city }))}
               managers={(managers || []).map((m) => ({ id: m.id, name: m.name }))}
+              teams={teamOptions}
+              bdms={bdmOptions}
             />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <FilterSummaryBanner summary={stats?.filter_summary} />

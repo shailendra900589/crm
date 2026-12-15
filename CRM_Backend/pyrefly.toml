@@ -1,0 +1,22 @@
+project-includes = ["api", "config", "manage.py"]
+project-excludes = [
+  "**/migrations/**",
+  "**/__pycache__/**",
+  "**/media/**",
+  "**/.venv/**",
+]
+search-path = ["."]
+fallback-python-interpreter-name = "python"
+
+[errors]
+# Django ORM/DRF stubs aren't installed; keep import, return, iterable & call checks active.
+missing-attribute = false
+bad-override = false
+bad-argument-type = false
+bad-specialization = false
+bad-index = false
+bad-assignment = false
+not-callable = false
+no-matching-overload = false
+unsupported-operation = false
+bad-context-manager = false

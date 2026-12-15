@@ -21,7 +21,13 @@ export function TeamView() {
   const { pulse } = useLivePulse();
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
-  const { data: teams, isLoading } = useQuery({ queryKey: ["teams"], queryFn: api.teams });
+  const [projectFilter, setProjectFilter] = useState("");
+  const [reportFrom, setReportFrom] = useState("");
+  const [reportTo, setReportTo] = useState("");
+  const { data: teams, isLoading } = useQuery({
+    queryKey: ["teams", projectFilter],
+    queryFn: () => api.teams(projectFilter ? { project: projectFilter } : undefined),
+  });
   const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const canManage =
     !!me && (["Admin", "Manager", "TL"].includes(me.role) || !!me.allowed_pages?.includes("team-manage"));
@@ -80,8 +86,8 @@ export function TeamView() {
   });
 
   const { data: report } = useQuery({
-    queryKey: ["team-report", reportId],
-    queryFn: () => api.teamReporting(reportId!),
+    queryKey: ["team-report", reportId, reportFrom, reportTo],
+    queryFn: () => api.teamReporting(reportId!, { from: reportFrom || undefined, to: reportTo || undefined }),
     enabled: !!reportId,
   });
 
@@ -179,6 +185,19 @@ export function TeamView() {
         )}
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <select
+          value={projectFilter}
+          onChange={(e) => setProjectFilter(e.target.value)}
+          className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-sm"
+        >
+          <option value="">All projects</option>
+          {(projects || []).map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-2">
         {(Array.isArray(teams) ? teams : []).map((t) => (
           <TeamCard
@@ -202,12 +221,26 @@ export function TeamView() {
 
       {report && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-5 w-5 text-indigo-600" />
               <h3 className="font-bold text-slate-900">{report.team.name} — Reporting</h3>
             </div>
-            <Button variant="outline" onClick={() => setReportId(null)}>Close</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={reportFrom}
+                onChange={(e) => setReportFrom(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 px-2.5 text-xs"
+              />
+              <input
+                type="date"
+                value={reportTo}
+                onChange={(e) => setReportTo(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 px-2.5 text-xs"
+              />
+              <Button variant="outline" onClick={() => setReportId(null)}>Close</Button>
+            </div>
           </div>
           <div className="mb-6 grid gap-4 sm:grid-cols-3">
             <MetricCard label="Total Leads" value={report.total_leads} pulse={pulse} />

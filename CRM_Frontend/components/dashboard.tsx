@@ -138,7 +138,35 @@ export function DashboardView() {
     enabled: !!activeVisit,
   });
 
-  const isSupervisor = me && ["Manager", "TL"].includes(me.role);
+  const isSupervisor = !!me && ["Manager", "TL", "Admin", "SuperAdmin"].includes(me.role);
+  const { data: assignableUsers = [] } = useQuery({
+    queryKey: ["users", "assignable"],
+    queryFn: () => api.users(),
+    enabled: isSupervisor,
+  });
+  const { data: teamsList = [] } = useQuery({
+    queryKey: ["teams", filters.project || "all"],
+    queryFn: () => api.teams(filters.project ? { project: filters.project } : undefined),
+    enabled: isSupervisor,
+  });
+  const teamOptions = useMemo(
+    () =>
+      teamsList.map((t) => ({
+        id: t.id,
+        name: t.name,
+        extra: t.project_name,
+        project: t.project,
+        members: t.members,
+      })),
+    [teamsList],
+  );
+  const bdmOptions = useMemo(
+    () =>
+      assignableUsers
+        .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
+        .map((u) => ({ id: u.id, name: u.first_name || u.username, extra: u.role })),
+    [assignableUsers],
+  );
   const isManager = me?.role === "Manager";
   const isTL = me?.role === "TL";
   const isBdm = !me || me.role === "BDM";
@@ -299,10 +327,48 @@ export function DashboardView() {
         const errors = validateVisibleAnswers(fillSchema, formData);
         if (errors.length) throw new Error(errors.join(", "));
       }
-      let leadId = selectedLead;
-      if (onboardMode === "fresh") {
-        leadId = await ensureFreshLead();
+      if (onboardMode === "fresh" && !freshLeadId && !selectedLead) {
+        if (!projectNum) throw new Error("Select a project before Fresh Direct Onboarding");
+        const resolved = resolveMerchantIdentity(fillSchema, formData, freshIdentity);
+        if (!resolved.merchant_name) {
+          throw new Error("Enter merchant name above (or in the form) before continuing");
+        }
+        if (resolved.merchant_mobile.replace(/\D/g, "").length < 10) {
+          throw new Error("Enter a valid 10-digit mobile number above (or in the form)");
+        }
+        const check = await api.checkDuplicate({
+          mobile: resolved.merchant_mobile,
+          project: projectNum,
+        });
+        let force = false;
+        if (check.duplicate) {
+          const ok = confirm(
+            `This mobile already has ${check.count} lead(s) in this project. Create another anyway?`,
+          );
+          if (!ok) throw new Error("Duplicate mobile — cancelled");
+          force = true;
+        }
+        const createdLead = await api.createLead({
+          project: projectNum,
+          merchant_name: resolved.merchant_name,
+          merchant_mobile: resolved.merchant_mobile,
+          city: resolved.city || undefined,
+          product: freshIdentity.product ? Number(freshIdentity.product) : null,
+          notes: "Fresh direct onboarding",
+          fresh_direct: true,
+          force,
+          answers: formData,
+          remarks,
+        });
+        return {
+          id: createdLead.id,
+          lead: createdLead.id,
+          answer_count: Object.values(formData || {}).filter((v) => v !== null && v !== "" && v !== undefined).length,
+          answers: createdLead.custom_data || formData,
+          verification_work_id: undefined,
+        };
       }
+      const leadId = selectedLead || freshLeadId;
       if (!leadId) throw new Error("Select a lead, or switch to Fresh Direct and enter merchant details");
       return api.submitForm(leadId, formData, {
         visit_id: data?.upcoming_visits?.find((v) => v.lead === leadId)?.id,
@@ -385,12 +451,14 @@ export function DashboardView() {
     },
   });
 
+  const resetDashboardSubmitRef = useRef<() => void>(() => undefined);
+  resetDashboardSubmitRef.current = submitForm.reset;
   useEffect(() => {
     // Fresh Direct: never wipe in-progress answers when a lead is auto-created mid-fill
     if (onboardMode === "fresh") return;
     const lead = leads.find((l) => l.id === selectedLead);
     setFormData(valuesForSchema(fillSchema, lead?.custom_data as Record<string, unknown>));
-    submitForm.reset();
+    resetDashboardSubmitRef.current();
   }, [selectedLead, leads, fillSchema, onboardMode]);
 
   const assignVisit = useMutation({
@@ -458,10 +526,15 @@ export function DashboardView() {
         filters={filters}
         onChange={onFiltersChange}
         showManager={false}
+        showTeam={isManager || isTL}
+        showBdm={isManager || isTL}
+        showStatus
         allowAllProjects={false}
         projects={(projects || []).filter((p) => p.is_active).map((p) => ({ id: p.id, name: p.name }))}
         products={(products || []).map((p) => ({ id: p.id, name: p.name, extra: p.project_name }))}
         companies={(companies || []).map((c) => ({ id: c.id, name: c.name, extra: c.city }))}
+        teams={teamOptions}
+        bdms={bdmOptions}
       />
       <FilterSummaryBanner summary={data?.filter_summary} />
 
@@ -757,6 +830,7 @@ export function DashboardView() {
                     values={formData}
                     onChange={setFormData}
                     leadId={selectedLead ?? undefined}
+                    projectId={projectNum || undefined}
                     ensureLeadId={onboardMode === "fresh" ? () => ensureFreshLead() : undefined}
                     onSubmit={() => submitForm.mutate()}
                     submitLabel={submitForm.isPending ? "Submitting…" : "Submit & Complete"}
@@ -849,7 +923,7 @@ export function DashboardView() {
                       <p className="text-xs text-slate-500">by {s.submitted_by_name}</p>
                     </div>
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                      {new Date(s.submitted_at).toLocaleTimeString()}
+                      {new Date(s.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
                     </span>
                   </div>
                 ))}
@@ -1064,8 +1138,23 @@ export function DashboardView() {
             <p className="mt-1 text-sm text-slate-500">{assignLead.merchant_name} — {assignLead.merchant_city}</p>
             <div className="mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Assign to (Employee ID)</label>
-                <Input value={assignTo} onChange={(e) => setAssignTo(e.target.value)} placeholder="BDM user id" />
+                <label className="mb-1 block text-xs font-medium text-slate-600">Assign to</label>
+                {assignableUsers.length > 0 ? (
+                  <select
+                    value={assignTo}
+                    onChange={(e) => setAssignTo(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500"
+                  >
+                    <option value="">Select team member...</option>
+                    {assignableUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.first_name || u.username} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input value={assignTo} onChange={(e) => setAssignTo(e.target.value)} placeholder="BDM user id" />
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Visit Date</label>

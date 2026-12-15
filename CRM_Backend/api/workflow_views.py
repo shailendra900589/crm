@@ -23,6 +23,7 @@ from .entitlements import (
     sanitize_modules,
 )
 from .models import (
+    FormSubmissionHistory,
     Lead,
     LeadDocument,
     Notification,
@@ -39,6 +40,7 @@ from .permissions import (
     is_admin,
     is_company_admin,
     is_superadmin,
+    leads_for_user,
     project_ids_for_user,
     users_for_user,
     verification_works_for_user,
@@ -654,57 +656,6 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         User.objects.filter(organization=org, role=User.Role.ADMIN).update(is_active_user=True, is_active=True)
         return Response(OrganizationSerializer(org).data)
 
-
-class SubscriptionPackageViewSet(viewsets.ModelViewSet):
-    """Super Admin CRUD for subscription packages (budget + modules)."""
-
-    queryset = SubscriptionPackage.objects.all()
-    serializer_class = SubscriptionPackageSerializer
-    permission_classes = [IsAuthenticated]
-    pagination_class = None
-
-    def initial(self, request, *args, **kwargs):
-        super().initial(request, *args, **kwargs)
-        ensure_default_packages()
-
-    def get_queryset(self):
-        if not is_superadmin(self.request.user):
-            return SubscriptionPackage.objects.none()
-        qs = SubscriptionPackage.objects.all()
-        if self.request.query_params.get("active") == "1":
-            qs = qs.filter(is_active=True)
-        return qs
-
-    def create(self, request, *args, **kwargs):
-        if not is_superadmin(request.user):
-            raise PermissionDenied("Only Super Admin.")
-        return super().create(request, *args, **kwargs)
-
-    def update(self, request, *args, **kwargs):
-        if not is_superadmin(request.user):
-            raise PermissionDenied("Only Super Admin.")
-        return super().update(request, *args, **kwargs)
-
-    def partial_update(self, request, *args, **kwargs):
-        if not is_superadmin(request.user):
-            raise PermissionDenied("Only Super Admin.")
-        return super().partial_update(request, *args, **kwargs)
-
-    def destroy(self, request, *args, **kwargs):
-        if not is_superadmin(request.user):
-            raise PermissionDenied("Only Super Admin.")
-        pkg = self.get_object()
-        if pkg.is_default:
-            return Response({"detail": "Cannot delete the default package."}, status=status.HTTP_400_BAD_REQUEST)
-        return super().destroy(request, *args, **kwargs)
-
-    @action(detail=False, methods=["get"])
-    def module_catalog(self, request):
-        if not is_superadmin(request.user):
-            raise PermissionDenied("Only Super Admin.")
-        ensure_default_packages()
-        return Response({"modules": module_catalog_payload()})
-
     @action(detail=True, methods=["post"], url_path="sync-hrms-employees")
     def sync_hrms_employees(self, request, pk=None):
         """
@@ -960,6 +911,57 @@ class SubscriptionPackageViewSet(viewsets.ModelViewSet):
         )
 
 
+class SubscriptionPackageViewSet(viewsets.ModelViewSet):
+    """Super Admin CRUD for subscription packages (budget + modules)."""
+
+    queryset = SubscriptionPackage.objects.all()
+    serializer_class = SubscriptionPackageSerializer
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        ensure_default_packages()
+
+    def get_queryset(self):
+        if not is_superadmin(self.request.user):
+            return SubscriptionPackage.objects.none()
+        qs = SubscriptionPackage.objects.all()
+        if self.request.query_params.get("active") == "1":
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        if not is_superadmin(request.user):
+            raise PermissionDenied("Only Super Admin.")
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if not is_superadmin(request.user):
+            raise PermissionDenied("Only Super Admin.")
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not is_superadmin(request.user):
+            raise PermissionDenied("Only Super Admin.")
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not is_superadmin(request.user):
+            raise PermissionDenied("Only Super Admin.")
+        pkg = self.get_object()
+        if pkg.is_default:
+            return Response({"detail": "Cannot delete the default package."}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=False, methods=["get"])
+    def module_catalog(self, request):
+        if not is_superadmin(request.user):
+            raise PermissionDenied("Only Super Admin.")
+        ensure_default_packages()
+        return Response({"modules": module_catalog_payload()})
+
+
 class VerificationWorkViewSet(viewsets.ModelViewSet):
     serializer_class = VerificationWorkSerializer
     permission_classes = [IsAuthenticated]
@@ -967,11 +969,31 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         try:
-            maybe_backfill_verification_works()
+            oid = None if is_superadmin(self.request.user) else getattr(self.request.user, "organization_id", None)
+            maybe_backfill_verification_works(organization_id=oid)
         except Exception:
             pass
-        qs = verification_works_for_user(self.request.user)
-        status_f = self.request.query_params.get("status")
+        qs = verification_works_for_user(self.request.user).select_related(
+            "lead",
+            "lead__merchant",
+            "lead__project",
+            "lead__bdm",
+            "form_submission",
+            "form_submission__submitted_by",
+            "form_submission__first_submitted_by",
+            "form_submission__last_updated_by",
+            "document",
+            "assigned_to",
+            "assigned_by",
+        ).prefetch_related(
+            "lead__form_submissions__submitted_by",
+            "lead__form_submissions__first_submitted_by",
+            "lead__form_submissions__last_updated_by",
+        )
+        from .permissions import get_descendant_ids, teams_for_user
+        from .views import _apply_local_date_range, _parse_int, _resolve_date_window
+
+        status_f = (self.request.query_params.get("status") or "").strip()
         if status_f:
             qs = qs.filter(status=status_f)
         mine = self.request.query_params.get("mine")
@@ -980,16 +1002,73 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         open_only = self.request.query_params.get("open")
         if open_only == "1":
             qs = qs.filter(status__in=["open", "reopened", "assigned", "in_progress"])
+
+        project_id = _parse_int(self.request.query_params.get("project"), "project")
+        if project_id:
+            qs = qs.filter(lead__project_id=project_id)
+        team_id = _parse_int(self.request.query_params.get("team"), "team")
+        if team_id:
+            team = teams_for_user(self.request.user).filter(id=team_id).prefetch_related("members").first()
+            if not team:
+                return qs.none()
+            qs = qs.filter(
+                lead__project_id=team.project_id,
+                lead__bdm_id__in=list(team.members.values_list("id", flat=True)),
+            )
+        bdm_id = _parse_int(self.request.query_params.get("bdm"), "bdm")
+        if bdm_id:
+            qs = qs.filter(lead__bdm_id=bdm_id)
+        manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
+        if manager_id:
+            mgr = User.objects.filter(id=manager_id).first()
+            if not mgr or (
+                not is_superadmin(self.request.user)
+                and mgr.organization_id != getattr(self.request.user, "organization_id", None)
+            ):
+                return qs.none()
+            ids = get_descendant_ids(mgr)
+            ids.add(mgr.id)
+            qs = qs.filter(lead__bdm_id__in=ids)
+        submitted_by_id = _parse_int(self.request.query_params.get("submitted_by"), "submitted_by")
+        if submitted_by_id:
+            qs = qs.filter(
+                Q(form_submission__submitted_by_id=submitted_by_id)
+                | Q(form_submission__first_submitted_by_id=submitted_by_id)
+            )
+        assigned_to_id = _parse_int(self.request.query_params.get("assigned_to"), "assigned_to")
+        if assigned_to_id:
+            qs = qs.filter(assigned_to_id=assigned_to_id)
+        priority_f = (self.request.query_params.get("priority") or "").strip()
+        if priority_f:
+            qs = qs.filter(priority=priority_f)
+        win = _resolve_date_window(self.request)
+        if win["from"] or win["to"]:
+            dt_col = "form_submission__submitted_at" if win["date_field"] == "submitted" else "created_at"
+            qs = _apply_local_date_range(qs, dt_col, win["from"], win["to"])
+        q = (self.request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(title__icontains=q)
+                | Q(lead__merchant__name__icontains=q)
+                | Q(lead__merchant__mobile__icontains=q)
+                | Q(lead__merchant__city__icontains=q)
+                | Q(lead__bdm__first_name__icontains=q)
+                | Q(lead__bdm__username__icontains=q)
+                | Q(form_submission__submitted_by__first_name__icontains=q)
+                | Q(form_submission__submitted_by__username__icontains=q)
+            )
         return qs.order_by("-priority", "-created_at")
 
     def create(self, request, *args, **kwargs):
         if not can_assign_verification(request.user):
             raise PermissionDenied("Only Manager/TL/Admin can create verification tasks.")
         lead_id = request.data.get("lead")
-        lead = Lead.objects.filter(id=lead_id).select_related("project").first()
+        lead = leads_for_user(request.user).filter(id=lead_id).select_related("project", "merchant").first()
         if not lead:
             return Response({"detail": "Lead not found."}, status=status.HTTP_404_NOT_FOUND)
         doc = LeadDocument.objects.filter(lead=lead).first()
+        raw_allow = request.data.get("allow_edit", True)
+        allow_edit = raw_allow if isinstance(raw_allow, bool) else str(raw_allow).strip().lower() in ("1", "true", "yes")
         work = VerificationWork.objects.create(
             organization=getattr(lead.project, "organization", None),
             lead=lead,
@@ -997,7 +1076,7 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
             title=request.data.get("title") or f"Verify {lead.merchant.name}",
             priority=request.data.get("priority") or VerificationWork.Priority.NORMAL,
             assign_notes=request.data.get("assign_notes") or "",
-            allow_edit=bool(request.data.get("allow_edit", True)),
+            allow_edit=allow_edit,
             assigned_by=request.user,
             status=VerificationWork.Status.OPEN,
         )
@@ -1035,7 +1114,8 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         if "assign_notes" in request.data:
             work.assign_notes = request.data.get("assign_notes") or ""
         if "allow_edit" in request.data:
-            work.allow_edit = bool(request.data.get("allow_edit"))
+            raw_allow = request.data.get("allow_edit")
+            work.allow_edit = raw_allow if isinstance(raw_allow, bool) else str(raw_allow).strip().lower() in ("1", "true", "yes")
         if "priority" in request.data:
             work.priority = request.data.get("priority") or work.priority
         work.save()
@@ -1144,7 +1224,15 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         lead = work.lead
         from .form_sync import sync_lead_form_data
 
-        sub = sync_lead_form_data(lead, answers, actor=user, bump_submitted_at=True)
+        sub = sync_lead_form_data(
+            lead,
+            answers,
+            actor=user,
+            bump_submitted_at=False,
+            preserve_submitter=True,
+            action=FormSubmissionHistory.Action.VERIFICATION_EDIT,
+            meta={"verification_work_id": work.id},
+        )
         if sub and work.form_submission_id != sub.id:
             work.form_submission = sub
             work.save(update_fields=["form_submission", "updated_at"])
@@ -1153,7 +1241,8 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"])
     def summary(self, request):
         try:
-            maybe_backfill_verification_works()
+            oid = None if is_superadmin(request.user) else getattr(request.user, "organization_id", None)
+            maybe_backfill_verification_works(organization_id=oid)
         except Exception:
             pass
         qs = verification_works_for_user(request.user)
@@ -1227,29 +1316,31 @@ def ensure_verification_work_for_submission(lead, submission=None, actor=None):
     )
 
 
-_last_backfill_at = 0.0
+_last_backfill_at: dict[int | None, float] = {}
 
 
-def maybe_backfill_verification_works(limit=300, min_interval_sec=20):
+def maybe_backfill_verification_works(limit=300, min_interval_sec=20, organization_id=None):
     """Throttle expensive backfill so list/summary stay fast."""
     import time
 
     global _last_backfill_at
     now = time.time()
-    if now - _last_backfill_at < min_interval_sec:
+    last = _last_backfill_at.get(organization_id, 0.0)
+    if now - last < min_interval_sec:
         return 0
-    _last_backfill_at = now
-    return backfill_verification_works(limit=limit)
+    _last_backfill_at[organization_id] = now
+    return backfill_verification_works(limit=limit, organization_id=organization_id)
 
 
-def backfill_verification_works(limit=500):
+def backfill_verification_works(limit=500, organization_id=None):
     """Create missing VerificationWork rows for leads that already have form submissions."""
     from .models import FormSubmission, Lead
 
     created = 0
-    sub_lead_ids = list(
-        FormSubmission.objects.order_by("-submitted_at").values_list("lead_id", flat=True).distinct()[:limit]
-    )
+    sub_qs = FormSubmission.objects.order_by("-submitted_at")
+    if organization_id:
+        sub_qs = sub_qs.filter(lead__project__organization_id=organization_id)
+    sub_lead_ids = list(sub_qs.values_list("lead_id", flat=True).distinct()[:limit])
     for lead in Lead.objects.filter(id__in=sub_lead_ids).select_related(
         "project", "project__organization", "bdm", "merchant"
     ):

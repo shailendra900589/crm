@@ -52,7 +52,7 @@ export function LoginFormView() {
     try {
       const tokens = await api.login(user, pass);
       saveTokens(tokens);
-      const me = await api.me();
+      const me = tokens.user || (await api.me());
       router.push(homeHrefForUser(me.role, me.allowed_pages));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";

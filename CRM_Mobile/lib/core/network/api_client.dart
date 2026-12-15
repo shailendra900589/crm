@@ -89,10 +89,25 @@ class ApiClient {
   String errorMessage(Object e) {
     if (e is DioException) {
       final data = e.response?.data;
-      if (data is Map && data['detail'] != null) {
-        final d = data['detail'];
-        if (d is String) return d;
-        return d.toString();
+      if (data is Map) {
+        if (data['detail'] != null) {
+          final d = data['detail'];
+          if (d is String) return d;
+          if (d is List) return d.join(', ');
+          if (d is Map) {
+            return d.entries.map((kv) => '${kv.key}: ${kv.value}').join(' · ');
+          }
+          return d.toString();
+        }
+        final parts = <String>[];
+        data.forEach((k, v) {
+          if (v is List && v.isNotEmpty) {
+            parts.add('$k: ${v.join(", ")}');
+          } else if (v != null && '$v'.trim().isNotEmpty) {
+            parts.add('$k: $v');
+          }
+        });
+        if (parts.isNotEmpty) return parts.join(' · ');
       }
       return e.message ?? 'Network error';
     }

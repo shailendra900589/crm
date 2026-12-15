@@ -45,6 +45,7 @@ export function DynamicForm({
   readOnly,
   layout = "grid",
   leadId,
+  projectId,
   ensureLeadId,
   onSubmit,
   submitLabel = "Submit",
@@ -56,7 +57,8 @@ export function DynamicForm({
   readOnly?: boolean;
   layout?: "grid" | "stack";
   leadId?: number;
-  /** Create/resolve a lead before file upload (Fresh Direct). */
+  projectId?: number;
+  /** Create/resolve a lead before file upload (Fresh Direct fallback). */
   ensureLeadId?: () => Promise<number>;
   /** When set, wizard last step shows this action (multi-panel forms). */
   onSubmit?: () => void;
@@ -80,6 +82,7 @@ export function DynamicForm({
         readOnly={readOnly}
         layout={layout}
         leadId={leadId}
+        projectId={projectId}
         ensureLeadId={ensureLeadId}
         onSubmit={onSubmit}
         submitLabel={submitLabel}
@@ -98,6 +101,7 @@ export function DynamicForm({
       readOnly={readOnly}
       layout={layout}
       leadId={leadId}
+      projectId={projectId}
       ensureLeadId={ensureLeadId}
     />
   );
@@ -110,6 +114,7 @@ function WizardForm({
   readOnly,
   layout,
   leadId,
+  projectId,
   ensureLeadId,
   onSubmit,
   submitLabel,
@@ -121,6 +126,7 @@ function WizardForm({
   readOnly?: boolean;
   layout: "grid" | "stack";
   leadId?: number;
+  projectId?: number;
   ensureLeadId?: () => Promise<number>;
   onSubmit?: () => void;
   submitLabel: string;
@@ -210,6 +216,7 @@ function WizardForm({
           readOnly={readOnly}
           layout={layout}
           leadId={leadId}
+          projectId={projectId}
           ensureLeadId={ensureLeadId}
         />
 
@@ -280,6 +287,7 @@ function FormFieldsBlock({
   readOnly,
   layout,
   leadId,
+  projectId,
   ensureLeadId,
 }: {
   fields: FormField[];
@@ -288,6 +296,7 @@ function FormFieldsBlock({
   readOnly?: boolean;
   layout: "grid" | "stack";
   leadId?: number;
+  projectId?: number;
   ensureLeadId?: () => Promise<number>;
 }) {
   if (!fields.length) {
@@ -383,6 +392,7 @@ function FormFieldsBlock({
               value={values[f.field_id]}
               readOnly={readOnly}
               leadId={leadId}
+              projectId={projectId}
               ensureLeadId={ensureLeadId}
               onChange={(val) => set(f.field_id, val)}
             />
@@ -459,6 +469,7 @@ function FileUploadField({
   value,
   readOnly,
   leadId,
+  projectId,
   ensureLeadId,
   onChange,
 }: {
@@ -466,6 +477,7 @@ function FileUploadField({
   value: unknown;
   readOnly?: boolean;
   leadId?: number;
+  projectId?: number;
   ensureLeadId?: () => Promise<number>;
   onChange: (val: string) => void;
 }) {
@@ -489,16 +501,20 @@ function FileUploadField({
     setError("");
     setUploading(true);
     try {
-      let id = leadId;
-      if (!id && ensureLeadId) {
-        id = await ensureLeadId();
-      }
-      if (!id) {
-        setError("Enter merchant name & mobile above, then upload");
+      if (leadId) {
+        const result = await api.uploadFormFile(leadId, field.field_id, file);
+        onChange(result.url);
+      } else if (projectId) {
+        const result = await api.uploadTempFormFile(projectId, field.field_id, file);
+        onChange(result.url);
+      } else if (ensureLeadId) {
+        const id = await ensureLeadId();
+        const result = await api.uploadFormFile(id, field.field_id, file);
+        onChange(result.url);
+      } else {
+        setError("Select project / lead before uploading");
         return;
       }
-      const result = await api.uploadFormFile(id, field.field_id, file);
-      onChange(result.url);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed");
     } finally {

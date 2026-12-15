@@ -9,8 +9,30 @@ from django.db import migrations
 def repair_and_seed(apps, schema_editor):
     from django.utils import timezone
 
-    now = timezone.now()
     conn = schema_editor.connection
+    if conn.vendor != "postgresql":
+        # Non-PostgreSQL backends (e.g. SQLite) already applied 0013 atomically;
+        # ensure the default organization exists and orphan records are attached.
+        Organization = apps.get_model("api", "Organization")
+        Project = apps.get_model("api", "Project")
+        User = apps.get_model("api", "User")
+        now = timezone.now()
+        org, _ = Organization.objects.get_or_create(
+            slug="default",
+            defaults={
+                "name": "Default Company",
+                "email": "admin@crm.local",
+                "status": "active",
+                "plan_label": "Legacy",
+                "is_public": True,
+                "approved_at": now,
+            },
+        )
+        Project.objects.filter(organization__isnull=True).update(organization=org)
+        User.objects.filter(organization__isnull=True).exclude(role="SuperAdmin").update(organization=org)
+        return
+
+    now = timezone.now()
     with conn.cursor() as cursor:
 
         def exec_ignore(sql, params=None):

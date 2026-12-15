@@ -32,7 +32,7 @@ export function getWsUrl(): string {
 }
 
 
-type Tokens = { access: string; refresh: string };
+type Tokens = { access: string; refresh: string; role?: string; username?: string; user?: CrmUser };
 
 function getToken() {
   if (typeof window === "undefined") return null;
@@ -385,11 +385,39 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  verificationWorks: (opts?: { status?: string; mine?: boolean; open?: boolean }) =>
+  verificationWorks: (opts?: {
+    status?: string;
+    mine?: boolean;
+    open?: boolean;
+    project?: string | number;
+    team?: string;
+    bdm?: string;
+    manager?: string;
+    submitted_by?: string;
+    assigned_to?: string;
+    priority?: string;
+    from?: string;
+    to?: string;
+    date_field?: string;
+    range?: string;
+    q?: string;
+  }) =>
     requestList<VerificationWork>(`/api/verification-works/${buildQuery({
       status: opts?.status,
       mine: opts?.mine ? "1" : undefined,
       open: opts?.open ? "1" : undefined,
+      project: opts?.project !== undefined ? String(opts.project || "") : "",
+      team: opts?.team,
+      bdm: opts?.bdm,
+      manager: opts?.manager,
+      submitted_by: opts?.submitted_by,
+      assigned_to: opts?.assigned_to,
+      priority: opts?.priority,
+      from: opts?.from,
+      to: opts?.to,
+      date_field: opts?.date_field,
+      range: opts?.range,
+      q: opts?.q,
     })}`),
   verificationSummary: () => request<VerificationSummary>(`/api/verification-works/summary/`),
   verificationAssignees: () =>
@@ -418,29 +446,71 @@ export const api = {
       project: filters?.project || getProjectId() || undefined,
       product: filters?.product,
       company: filters?.company,
+      manager: filters?.manager,
+      team: filters?.team,
+      bdm: filters?.bdm,
+      status: filters?.status,
+      submitted_by: filters?.submitted_by,
+      date_field: filters?.date_field,
+      range: filters?.range,
       from: filters?.from,
       to: filters?.to,
+      q: filters?.q,
     })}`),
-  followUpsHub: () =>
-    request<FollowUpsHub>(`/api/follow-ups/${buildQuery({})}`),
-  alertsHub: (project?: string) =>
-    request<AlertsHub>(`/api/alerts/${buildQuery({ project: project || getProjectId() || undefined })}`),
+  followUpsHub: (opts?: {
+    project?: string;
+    team?: string;
+    bdm?: string;
+    manager?: string;
+    status?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+  }) =>
+    request<FollowUpsHub>(`/api/follow-ups/${buildQuery({
+      ...(opts?.project !== undefined ? { project: opts.project } : {}),
+      team: opts?.team,
+      bdm: opts?.bdm,
+      manager: opts?.manager,
+      status: opts?.status,
+      from: opts?.from,
+      to: opts?.to,
+      q: opts?.q,
+    })}`),
+  alertsHub: (opts?: string | { project?: string; team?: string; bdm?: string; manager?: string }) => {
+    const o = typeof opts === "string" ? { project: opts } : (opts || {});
+    return request<AlertsHub>(`/api/alerts/${buildQuery({
+      project: o.project || getProjectId() || undefined,
+      team: o.team,
+      bdm: o.bdm,
+      manager: o.manager,
+    })}`);
+  },
   reportsPerformance: (filters?: ReportFilters) =>
     request<PerformanceReport>(`/api/reports/performance/${buildQuery({
       project: filters?.project,
       product: filters?.product,
       company: filters?.company,
-      from: filters?.from,
-      to: filters?.to,
+      manager: filters?.manager,
       team: filters?.team,
       bdm: filters?.bdm,
+      status: filters?.status,
+      submitted_by: filters?.submitted_by,
+      date_field: filters?.date_field,
+      range: filters?.range,
+      from: filters?.from,
+      to: filters?.to,
+      q: filters?.q,
     })}`),
-  salesTargets: (opts?: { year?: number; month?: number; project?: string; user?: number }) =>
+  salesTargets: (opts?: { year?: number; month?: number; project?: string; user?: number | string; team?: string; manager?: string; q?: string }) =>
     requestList<SalesTarget>(`/api/sales-targets/${buildQuery({
       year: opts?.year ? String(opts.year) : undefined,
       month: opts?.month ? String(opts.month) : undefined,
       project: opts?.project,
       user: opts?.user ? String(opts.user) : undefined,
+      team: opts?.team,
+      manager: opts?.manager,
+      q: opts?.q,
     })}`),
   createSalesTarget: (data: CreateSalesTargetData) =>
     request<SalesTarget>("/api/sales-targets/", { method: "POST", body: JSON.stringify(data) }),
@@ -491,17 +561,34 @@ export const api = {
   ) => request<OrgRole>(`/api/admin/roles/${id}/`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteOrgRole: (id: number) => request<void>(`/api/admin/roles/${id}/`, { method: "DELETE" }),
 
-  teams: () => requestList<Team>(`/api/teams/${buildQuery()}`),
+  teams: (opts?: { project?: string | number; manager?: string; q?: string }) =>
+    requestList<Team>(`/api/teams/${buildQuery({
+      project: opts?.project !== undefined ? String(opts.project || "") : "",
+      manager: opts?.manager,
+      q: opts?.q,
+    })}`),
   createTeam: (data: Partial<Team> & { members?: number[] }) =>
     request<Team>("/api/teams/", { method: "POST", body: JSON.stringify(data) }),
   updateTeam: (id: number, data: Partial<Team> & { members?: number[] }) =>
     request<Team>(`/api/teams/${id}/`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteTeam: (id: number) => request<void>(`/api/teams/${id}/`, { method: "DELETE" }),
-  teamReporting: (id: number) => request<TeamReport>(`/api/teams/${id}/reporting/`),
-  users: (opts?: { role?: string; all?: boolean }) =>
+  teamReporting: (id: number, opts?: { from?: string; to?: string; range?: string; bdm?: string; status?: string }) =>
+    request<TeamReport>(`/api/teams/${id}/reporting/${buildQuery({
+      project: "",
+      from: opts?.from,
+      to: opts?.to,
+      range: opts?.range,
+      bdm: opts?.bdm,
+      status: opts?.status,
+    })}`),
+  users: (opts?: { role?: string; all?: boolean; team?: string; project?: string; manager?: string; q?: string }) =>
     requestList<CrmUser>(`/api/users/${buildQuery({
+      ...(opts?.project !== undefined ? { project: opts.project } : { project: "" }),
       role: opts?.role,
       all: opts?.all ? "1" : undefined,
+      team: opts?.team,
+      manager: opts?.manager,
+      q: opts?.q,
     })}`),
   createUser: (data: CreateUserData) =>
     request<CrmUser>("/api/users/", { method: "POST", body: JSON.stringify(data) }),
@@ -513,23 +600,82 @@ export const api = {
     status?: string;
     overdue?: boolean;
     page?: number;
-    project?: number;
+    project?: number | string;
     product?: string;
     company?: string;
+    team?: string;
+    manager?: string;
+    bdm?: string;
+    submitted_by?: string;
+    from?: string;
+    to?: string;
+    submitted_from?: string;
+    submitted_to?: string;
+    date_field?: "created" | "submitted" | "updated" | "follow_up";
+    range?: string;
     q?: string;
   }) =>
     request<Paginated<Lead>>(`/api/leads/${buildQuery({
-      project: opts?.project ? String(opts.project) : undefined,
+      project: opts?.project !== undefined ? String(opts.project || "") : undefined,
       status: opts?.status,
       overdue: opts?.overdue ? "1" : undefined,
       page: opts?.page ? String(opts.page) : undefined,
       product: opts?.product,
       company: opts?.company,
+      team: opts?.team,
+      manager: opts?.manager,
+      bdm: opts?.bdm,
+      submitted_by: opts?.submitted_by,
+      from: opts?.from,
+      to: opts?.to,
+      submitted_from: opts?.submitted_from,
+      submitted_to: opts?.submitted_to,
+      date_field: opts?.date_field,
+      range: opts?.range,
       q: opts?.q,
     })}`),
-  pipeline: () =>
+  leadWorkspace: (id: number) => request<LeadWorkspace>(`/api/leads/${id}/workspace/`),
+  uploadTempFormFile: async (projectId: number, fieldId: string, file: File) => {
+    const form = new FormData();
+    form.append("project", String(projectId));
+    form.append("field_id", fieldId);
+    form.append("file", file);
+    const token = getToken();
+    const res = await fetch(`${API}/api/leads/upload-temp-file/`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const detail = err.detail;
+      throw new Error(Array.isArray(detail) ? detail.join(", ") : detail || "Upload failed");
+    }
+    return res.json() as Promise<{ url: string; name: string; path: string; field_id: string }>;
+  },
+  pipeline: (opts?: {
+    project?: string;
+    team?: string;
+    bdm?: string;
+    manager?: string;
+    from?: string;
+    to?: string;
+    range?: string;
+    date_field?: string;
+    q?: string;
+  }) =>
     request<{ columns: Record<string, Lead[]>; counts: Record<string, number>; total: number }>(
-      `/api/leads/pipeline/${buildQuery({})}`
+      `/api/leads/pipeline/${buildQuery({
+        ...(opts?.project !== undefined ? { project: opts.project } : {}),
+        team: opts?.team,
+        bdm: opts?.bdm,
+        manager: opts?.manager,
+        from: opts?.from,
+        to: opts?.to,
+        range: opts?.range,
+        date_field: opts?.date_field,
+        q: opts?.q,
+      })}`
     ),
   checkDuplicate: (opts: { mobile: string; project?: number; exclude_lead?: number }) =>
     request<{ duplicate: boolean; count: number; leads: Lead[] }>(
@@ -560,11 +706,30 @@ export const api = {
     request<Lead>(`/api/leads/${id}/log-call/`, { method: "POST", body: JSON.stringify(data) }),
   reassignLead: (id: number, data: { bdm: number; notes?: string }) =>
     request<Lead>(`/api/leads/${id}/reassign/`, { method: "PATCH", body: JSON.stringify(data) }),
-  formSubmissionsRecent: (opts?: { project?: number; limit?: number }) =>
+  formSubmissionsRecent: (opts?: {
+    project?: number;
+    limit?: number;
+    team?: string;
+    bdm?: string;
+    manager?: string;
+    submitted_by?: string;
+    from?: string;
+    to?: string;
+    range?: string;
+    q?: string;
+  }) =>
     request<{ count: number; results: (FormSubmission & { verification_work_id?: number | null })[] }>(
       `/api/form-submissions/recent/${buildQuery({
-        project: opts?.project ? String(opts.project) : undefined,
+        project: opts?.project !== undefined ? String(opts.project || "") : "",
         limit: opts?.limit ? String(opts.limit) : undefined,
+        team: opts?.team,
+        bdm: opts?.bdm,
+        manager: opts?.manager,
+        submitted_by: opts?.submitted_by,
+        from: opts?.from,
+        to: opts?.to,
+        range: opts?.range,
+        q: opts?.q,
       })}`,
     ),
   submitForm: (id: number, answers: Record<string, unknown>, opts?: { visit_id?: number; remarks?: string }) =>
@@ -638,14 +803,30 @@ export const api = {
   },
   bulkJob: (id: number) => request<BulkJob>(`/api/bulk-jobs/${id}/`),
 
-  visits: (opts?: { upcoming?: boolean; status?: string; from?: string; to?: string; project?: string }) => {
+  visits: (opts?: {
+    upcoming?: boolean;
+    today?: boolean;
+    status?: string;
+    from?: string;
+    to?: string;
+    project?: string;
+    team?: string;
+    bdm?: string;
+    manager?: string;
+    q?: string;
+  }) => {
     const params: Record<string, string | undefined> = {
       upcoming: opts?.upcoming ? "1" : undefined,
+      today: opts?.today ? "1" : undefined,
       status: opts?.status,
       from: opts?.from,
       to: opts?.to,
+      team: opts?.team,
+      bdm: opts?.bdm,
+      manager: opts?.manager,
+      q: opts?.q,
     };
-    if (opts?.project) params.project = opts.project;
+    if (opts?.project !== undefined) params.project = opts.project;
     return requestList<LeadVisit>(`/api/visits/${buildQuery(params)}`);
   },
   createVisit: (data: Partial<LeadVisit>) =>
@@ -664,27 +845,52 @@ export const api = {
     request<{ detail: string }>("/api/notifications/read_all/", { method: "POST" }),
 
   exportLeads: async (opts?: {
+    project?: string | number;
     status?: string;
     overdue?: boolean;
     product?: string;
     company?: string;
+    bdm?: string;
+    submitted_by?: string;
+    manager?: string;
+    team?: string;
+    from?: string;
+    to?: string;
+    submitted_from?: string;
+    submitted_to?: string;
+    date_field?: "created" | "submitted" | "updated" | "follow_up";
+    range?: string;
     q?: string;
     format?: "xlsx" | "pdf";
   }) => {
     const token = getToken();
     const fmt = opts?.format || "xlsx";
     const q = buildQuery({
+      project: opts?.project !== undefined ? String(opts.project || "") : undefined,
       status: opts?.status,
       overdue: opts?.overdue ? "1" : undefined,
       product: opts?.product,
       company: opts?.company,
+      bdm: opts?.bdm,
+      submitted_by: opts?.submitted_by,
+      manager: opts?.manager,
+      team: opts?.team,
+      from: opts?.from,
+      to: opts?.to,
+      submitted_from: opts?.submitted_from,
+      submitted_to: opts?.submitted_to,
+      date_field: opts?.date_field,
+      range: opts?.range,
       q: opts?.q,
       format: fmt,
     });
     const res = await fetch(`${API}/api/leads/export/${q}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
-    if (!res.ok) throw new Error("Export failed");
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatApiError(err) || `Export failed (${res.status})`);
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -700,7 +906,10 @@ export const api = {
     const res = await fetch(`${API}/api/admin/export/${base}${join}format=${format}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
-    if (!res.ok) throw new Error("Export failed");
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatApiError(err) || `Export failed (${res.status})`);
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -731,8 +940,14 @@ export type AdminFilters = {
   company?: string;
   manager?: string;
   team?: string;
+  bdm?: string;
+  status?: string;
+  submitted_by?: string;
+  date_field?: "created" | "submitted" | "updated" | "follow_up";
+  range?: string;
   from?: string;
   to?: string;
+  q?: string;
 };
 export type AuditLogEntry = {
   id: number;
@@ -745,8 +960,23 @@ export type AuditLogEntry = {
   meta: Record<string, unknown>;
   created_at: string;
 };
-export type DashboardFilters = Pick<AdminFilters, "project" | "product" | "company" | "from" | "to">;
-export type ReportFilters = DashboardFilters & { team?: string; bdm?: string };
+export type DashboardFilters = Pick<
+  AdminFilters,
+  | "project"
+  | "product"
+  | "company"
+  | "manager"
+  | "team"
+  | "bdm"
+  | "status"
+  | "submitted_by"
+  | "date_field"
+  | "range"
+  | "from"
+  | "to"
+  | "q"
+>;
+export type ReportFilters = DashboardFilters;
 export type BdmStatRow = {
   id: number;
   name: string;
@@ -1002,9 +1232,21 @@ export type TeamReport = { team: Team; total_leads: number; confirmed: number; c
 export type ManagerSummary = { id: number; name: string; role: string; lead_count: number; confirmed: number; follow_ups_today: number };
 export type BulkJob = { id: number; status: string; total_rows: number; success_rows: number; error_log: { row?: number; error: string }[] };
 export type FormAnswerPreview = { field_id: string; label: string; value: string };
+export type FormSubmissionHistoryItem = {
+  id: number;
+  action: string;
+  action_display: string;
+  submitted_by: number | null;
+  submitted_by_name: string | null;
+  submitted_at: string;
+  answer_count: number;
+  meta?: Record<string, unknown>;
+};
 export type FormSubmission = {
   id: number; lead: number; lead_name: string; project_name: string;
   submitted_by: number; submitted_by_name: string; answers: Record<string, unknown>;
+  first_submitted_by?: number | null; first_submitted_by_name?: string | null; first_submitted_at?: string | null;
+  last_updated_by?: number | null; last_updated_by_name?: string | null;
   answer_preview?: FormAnswerPreview[]; answer_count?: number; submitted_at: string;
 };
 export type LeadVisit = {
@@ -1061,7 +1303,21 @@ export type Lead = {
   merchant_mobile?: string; merchant_email?: string; brand_name?: string; merchant_city: string;
   bdm: number; bdm_name: string; status: string; status_display: string;
   follow_up_date: string | null; notes: string; custom_data?: Record<string, unknown>;
+  submitted_by?: number | null; submitted_by_name?: string | null; submitted_at?: string | null;
+  first_submitted_by?: number | null; first_submitted_by_name?: string | null; first_submitted_at?: string | null;
+  last_updated_by?: number | null; last_updated_by_name?: string | null;
+  submission_count?: number; submission_history?: FormSubmissionHistoryItem[];
   documents: LeadDocument[];
+  created_at?: string; updated_at?: string;
+};
+export type LeadWorkspace = {
+  lead: Lead;
+  custom_form: CustomForm | null;
+  form_submission: FormSubmission | null;
+  submission_history: FormSubmissionHistoryItem[];
+  activity: LeadActivityEvent[];
+  products: ProductItem[];
+  verification_work: VerificationWork | null;
 };
 export type LeadActivityEvent = {
   id: string;
@@ -1077,8 +1333,12 @@ export type CreateLeadData = {
   project: number; merchant_name: string; merchant_mobile: string;
   merchant_email?: string; brand_name?: string; city?: string;
   product?: number | null;
-  status?: string; follow_up_date?: string; notes?: string;
+  status?: string; follow_up_date?: string | null; notes?: string;
   force?: boolean;
+  fresh_direct?: boolean;
+  answers?: Record<string, unknown>;
+  remarks?: string;
+  visit_id?: number;
 };
 export type DuplicateGroup = {
   merchant_id: number;
@@ -1219,6 +1479,10 @@ export type VerificationWork = {
   project_name?: string;
   bdm_name?: string | null;
   submitted_by_name?: string | null;
+  submitted_at?: string | null;
+  first_submitted_by_name?: string | null;
+  first_submitted_at?: string | null;
+  last_updated_by_name?: string | null;
   merchant_city?: string;
   form_submission?: number | null;
   document?: number | null;
@@ -1275,8 +1539,19 @@ export type FilterSummary = {
   product_id?: number | null;
   company_id?: number | null;
   manager_id?: number | null;
+  manager_name?: string | null;
+  team_id?: number | null;
+  team_name?: string | null;
+  bdm_id?: number | null;
+  bdm_name?: string | null;
+  submitted_by?: number | null;
+  submitted_by_name?: string | null;
+  status?: string | null;
+  date_field?: string | null;
+  range?: string | null;
   from?: string | null;
   to?: string | null;
+  q?: string | null;
 };
 export type AppNotification = {
   id: number;

@@ -15,7 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightLeft, Calendar, Download, Eye, FileSpreadsheet, FileText, Filter, Pencil, Phone, PhoneCall, Plus, Search, Trash2, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import Link from "next/link";
 type ModalMode = "add" | "edit" | "followup" | "reassign" | "call" | null;
 
@@ -41,8 +41,15 @@ export function LeadsView() {
   const [overdueFilter, setOverdueFilter] = useState(false);
   const [productFilter, setProductFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [bdmFilter, setBdmFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [searchQ, setSearchQ] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [rangeFilter, setRangeFilter] = useState("");
+  const [dateField, setDateField] = useState<"created" | "submitted" | "updated" | "follow_up">("submitted");
+  const [submittedByFilter, setSubmittedByFilter] = useState("");
   const [page, setPage] = useState(1);
   const [viewTab, setViewTab] = useState<"list" | "bulk">("list");
   const [modal, setModal] = useState<ModalMode>(null);
@@ -51,13 +58,20 @@ export function LeadsView() {
   const [reassignBdm, setReassignBdm] = useState("");
   const [reassignNote, setReassignNote] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [mobileCheck, setMobileCheck] = useState("");
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
   const isOrgAdmin = me?.role === "Admin" || me?.role === "SuperAdmin";
-  const canReassign = !!me && (me.role === "Admin" || me.role === "Manager" || me.role === "TL");
+  const canReassign = !!me && (me.role === "Admin" || me.role === "SuperAdmin" || me.role === "Manager" || me.role === "TL");
+  const canDelete = !!me && (me.role === "Admin" || me.role === "SuperAdmin" || me.role === "Manager");
   const { data: assignees = [] } = useQuery({
     queryKey: ["users-reassign"],
     queryFn: () => api.users(),
+    enabled: canReassign,
+  });
+  const { data: teams = [] } = useQuery({
+    queryKey: ["teams", projectId || "all"],
+    queryFn: () => api.teams(projectId ? { project: projectId } : undefined),
     enabled: canReassign,
   });
   const { data: allProjects = [] } = useQuery({
@@ -69,23 +83,26 @@ export function LeadsView() {
     if (params.get("overdue") === "1") setOverdueFilter(true);
   }, [params]);
 
+  const meRole = me?.role;
   // Admin: default to ALL projects so list never goes blank after add on another project
   useEffect(() => {
-    if (!me) return;
-    if (me.role === "Admin" || me.role === "SuperAdmin") {
+    if (!meRole) return;
+    if (meRole === "Admin" || meRole === "SuperAdmin") {
       setLocalProjectId("");
     } else {
       setLocalProjectId(getProjectId() || "");
     }
-  }, [me?.role]);
+  }, [meRole]);
 
   useEffect(() => onProjectChange((id) => {
-    if (me?.role === "Admin" || me?.role === "SuperAdmin") return;
+    if (meRole === "Admin" || meRole === "SuperAdmin") return;
     setLocalProjectId(id);
     setPage(1);
     setProductFilter("");
     setCompanyFilter("");
-  }), [me?.role]);
+    setTeamFilter("");
+    setBdmFilter("");
+  }), [meRole]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -112,15 +129,31 @@ export function LeadsView() {
     enabled: modal === "add" && mobileCheck.replace(/\D/g, "").length >= 10 && !!createProjectId,
   });
 
+  const activeTeam = teams.find((t) => String(t.id) === teamFilter);
+  const bdmFilterOptions = useMemo(() => {
+    const base = assignees.filter((u) => ["BDM", "TL", "Manager"].includes(u.role));
+    if (activeTeam && activeTeam.members?.length) {
+      return base.filter((u) => activeTeam.members.includes(u.id));
+    }
+    return base;
+  }, [assignees, activeTeam]);
+
   const { data, isLoading } = useQuery({
-    queryKey: ["leads", projectId, statusFilter, overdueFilter, productFilter, companyFilter, searchQ, page],
+    queryKey: ["leads", projectId, statusFilter, overdueFilter, productFilter, companyFilter, teamFilter, bdmFilter, submittedByFilter, fromDate, toDate, rangeFilter, dateField, searchQ, page],
     queryFn: () =>
       api.leads({
-        project: projectId ? Number(projectId) : undefined,
+        project: projectId || "",
         status: statusFilter || undefined,
         overdue: overdueFilter,
         product: productFilter || undefined,
         company: companyFilter || undefined,
+        team: teamFilter || undefined,
+        bdm: bdmFilter || undefined,
+        submitted_by: submittedByFilter || undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+        range: rangeFilter || undefined,
+        date_field: (fromDate || toDate || rangeFilter) ? dateField : undefined,
         q: searchQ || undefined,
         page,
       }),
@@ -137,7 +170,7 @@ export function LeadsView() {
   const leads = data?.results || [];
   const totalPages = data ? Math.ceil(data.count / 20) : 1;
   const today = new Date().toISOString().split("T")[0];
-  const activeFilters = [statusFilter, overdueFilter || "", productFilter, companyFilter, searchQ].filter(Boolean).length;
+  const activeFilters = [statusFilter, overdueFilter || "", productFilter, companyFilter, teamFilter, bdmFilter, submittedByFilter, fromDate, toDate, rangeFilter, searchQ].filter(Boolean).length;
 
   useEffect(() => {
     const leadId = Number(params.get("lead"));
@@ -158,6 +191,12 @@ export function LeadsView() {
     setOverdueFilter(false);
     setProductFilter("");
     setCompanyFilter("");
+    setTeamFilter("");
+    setBdmFilter("");
+    setSubmittedByFilter("");
+    setFromDate("");
+    setToDate("");
+    setRangeFilter("");
     setSearchInput("");
     setSearchQ("");
     setPage(1);
@@ -165,10 +204,18 @@ export function LeadsView() {
   };
 
   const exportOpts = {
+    project: projectId || "",
     status: statusFilter || undefined,
     overdue: overdueFilter,
     product: productFilter || undefined,
     company: companyFilter || undefined,
+    team: teamFilter || undefined,
+    bdm: bdmFilter || undefined,
+    submitted_by: submittedByFilter || undefined,
+    from: fromDate || undefined,
+    to: toDate || undefined,
+    range: rangeFilter || undefined,
+    date_field: (fromDate || toDate || rangeFilter) ? dateField : undefined,
     q: searchQ || undefined,
   };
 
@@ -371,8 +418,11 @@ export function LeadsView() {
                             onClick={async () => {
                               setExportOpen(false);
                               setExporting(true);
+                              setExportError("");
                               try {
                                 await api.exportLeads({ ...exportOpts, format: "xlsx" });
+                              } catch (e) {
+                                setExportError(e instanceof Error ? e.message : "Excel export failed");
                               } finally {
                                 setExporting(false);
                               }
@@ -386,8 +436,11 @@ export function LeadsView() {
                             onClick={async () => {
                               setExportOpen(false);
                               setExporting(true);
+                              setExportError("");
                               try {
                                 await api.exportLeads({ ...exportOpts, format: "pdf" });
+                              } catch (e) {
+                                setExportError(e instanceof Error ? e.message : "PDF export failed");
                               } finally {
                                 setExporting(false);
                               }
@@ -423,6 +476,8 @@ export function LeadsView() {
                   setPage(1);
                   setProductFilter("");
                   setCompanyFilter("");
+                  setTeamFilter("");
+                  setBdmFilter("");
                 }}
                 className={selectCls}
               >
@@ -431,6 +486,38 @@ export function LeadsView() {
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
+              {canReassign && (
+                <>
+                  <select
+                    value={teamFilter}
+                    onChange={(e) => {
+                      const nextTeam = e.target.value;
+                      setTeamFilter(nextTeam);
+                      const matched = teams.find((t) => String(t.id) === nextTeam);
+                      if (matched && bdmFilter && !matched.members.includes(Number(bdmFilter))) {
+                        setBdmFilter("");
+                      }
+                      setPage(1);
+                    }}
+                    className={cn(selectCls, "max-w-[155px]")}
+                  >
+                    <option value="">All teams</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={bdmFilter}
+                    onChange={(e) => { setBdmFilter(e.target.value); setPage(1); }}
+                    className={cn(selectCls, "max-w-[155px]")}
+                  >
+                    <option value="">All BDMs</option>
+                    {bdmFilterOptions.map((u) => (
+                      <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                    ))}
+                  </select>
+                </>
+              )}
               <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className={selectCls}>
                 <option value="">Status</option>
                 {LEAD_STATUSES.map((s) => (
@@ -461,6 +548,63 @@ export function LeadsView() {
               >
                 Overdue
               </button>
+              {canReassign && (
+                <select
+                  value={submittedByFilter}
+                  onChange={(e) => { setSubmittedByFilter(e.target.value); setPage(1); }}
+                  className={cn(selectCls, "max-w-[155px]")}
+                >
+                  <option value="">Submitted by</option>
+                  {assignees.map((u) => (
+                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={dateField}
+                onChange={(e) => { setDateField(e.target.value as "created" | "submitted" | "updated" | "follow_up"); setPage(1); }}
+                className={selectCls}
+                title="Date filter applies to"
+              >
+                <option value="submitted">Submitted date</option>
+                <option value="created">Created date</option>
+                <option value="follow_up">Follow-up date</option>
+                <option value="updated">Updated date</option>
+              </select>
+              {(["today", "7d", "this_month"] as const).map((rk) => (
+                <button
+                  key={rk}
+                  type="button"
+                  onClick={() => {
+                    setRangeFilter(rangeFilter === rk ? "" : rk);
+                    setFromDate("");
+                    setToDate("");
+                    setPage(1);
+                  }}
+                  className={cn(
+                    "inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] font-semibold transition",
+                    rangeFilter === rk
+                      ? "bg-blue-600 text-white"
+                      : "border border-slate-200/80 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300",
+                  )}
+                >
+                  {rk === "today" ? "Today" : rk === "7d" ? "7D" : "Month"}
+                </button>
+              ))}
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => { setFromDate(e.target.value); setRangeFilter(""); setPage(1); }}
+                title="From date"
+                className="h-9 rounded-lg border border-slate-200/80 bg-transparent px-2 text-[12px] text-slate-700 dark:border-white/10 dark:text-slate-200"
+              />
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => { setToDate(e.target.value); setRangeFilter(""); setPage(1); }}
+                title="To date"
+                className="h-9 rounded-lg border border-slate-200/80 bg-transparent px-2 text-[12px] text-slate-700 dark:border-white/10 dark:text-slate-200"
+              />
               {activeFilters > 0 && (
                 <button
                   type="button"
@@ -482,17 +626,23 @@ export function LeadsView() {
         </div>
       </div>
 
+      {exportError && (
+        <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
+          {exportError}
+        </div>
+      )}
+
       {viewTab === "bulk" ? <BulkUpload /> : (
       <>
       <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-700/80 dark:bg-slate-900/80 dark:shadow-none dark:ring-1 dark:ring-white/5">
         <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] text-left text-sm">
+        <table className="w-full min-w-[820px] text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200/80 bg-gradient-to-r from-slate-50 to-white text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-900 dark:text-slate-400">
               <th className="px-4 py-3.5">Merchant</th>
               <th className="px-4 py-3.5">Product</th>
               <th className="px-4 py-3.5">BDM</th>
-              <th className="px-4 py-3.5">City</th>
+              <th className="px-4 py-3.5">Submitted By / On</th>
               <th className="px-4 py-3.5">Status</th>
               <th className="px-4 py-3.5">Follow-up</th>
               <th className="px-4 py-3.5 text-right">Actions</th>
@@ -521,13 +671,22 @@ export function LeadsView() {
                     >
                       {lead.merchant_name}
                     </button>
-                    {lead.brand_name ? (
-                      <p className="mt-0.5 text-xs text-slate-400">{lead.brand_name}</p>
-                    ) : null}
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      {[lead.merchant_city, lead.brand_name].filter(Boolean).join(" · ") || "—"}
+                    </p>
                   </td>
                   <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">{lead.product_name || "—"}</td>
                   <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">{lead.bdm_name}</td>
-                  <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">{lead.merchant_city || "—"}</td>
+                  <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                    {lead.submitted_at ? (
+                      <div>
+                        <p className="font-semibold text-slate-800 dark:text-slate-100">{lead.submitted_by_name || lead.bdm_name}</p>
+                        <p className="text-[11px] text-slate-400">{new Date(lead.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
+                      </div>
+                    ) : (
+                      <span className="text-slate-400">Not filled</span>
+                    )}
+                  </td>
                   <td className="px-4 py-3.5"><Badge status={lead.status} label={lead.status_display} /></td>
                   <td className={cn(
                     "px-4 py-3.5 tabular-nums",
@@ -551,7 +710,9 @@ export function LeadsView() {
                         <ActionBtn icon={ArrowRightLeft} title="Reassign" onClick={() => openReassign(lead)} />
                       )}
                       <ActionBtn icon={Pencil} title="Revise" onClick={() => openEdit(lead)} />
-                      <ActionBtn icon={Trash2} title="Delete" danger onClick={() => confirm("Delete this lead?") && remove.mutate(lead.id)} />
+                      {canDelete && (
+                        <ActionBtn icon={Trash2} title="Delete" danger onClick={() => confirm("Delete this lead?") && remove.mutate(lead.id)} />
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -647,7 +808,7 @@ export function LeadsView() {
               <div className="space-y-3">
                 <p className="text-sm text-slate-600">Merchant: <strong>{selected?.merchant_name}</strong></p>
                 <Field label="Follow-up Date">
-                  <Input type="date" value={form.follow_up_date} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} />
+                  <Input type="date" value={form.follow_up_date || ""} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} />
                 </Field>
                 <Field label="Follow-up Note">
                   <textarea
@@ -733,7 +894,7 @@ export function LeadsView() {
                     </select>
                   </Field>
                   <Field label="Follow-up Date">
-                    <Input type="date" value={form.follow_up_date} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} />
+                    <Input type="date" value={form.follow_up_date || ""} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} />
                   </Field>
                 </div>
                 <Field label="Notes">
@@ -754,7 +915,7 @@ export function LeadsView() {
                     city: form.city,
                     product: form.product ?? null,
                     status: form.status,
-                    follow_up_date: form.follow_up_date || undefined,
+                    follow_up_date: form.follow_up_date || null,
                     notes: form.notes,
                   })}
                   saving={create.isPending || update.isPending}
@@ -784,16 +945,23 @@ function LeadDetailModal({
   const [formData, setFormData] = useState<Record<string, unknown>>({});
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
-  const pid = lead?.project || Number(getProjectId());
-  const { data: customForm } = useQuery({
-    queryKey: ["custom-form", pid],
-    queryFn: () => api.customForm(pid),
-    enabled: !!pid && !!lead,
-  });
-  const { data: detail } = useQuery({
-    queryKey: ["lead", lead?.id],
-    queryFn: () => api.lead(lead!.id),
+  const { data: workspace } = useQuery({
+    queryKey: ["lead-workspace", lead?.id],
+    queryFn: () => api.leadWorkspace(lead!.id),
     enabled: !!lead,
+  });
+  const customForm = workspace?.custom_form;
+  const detail = workspace?.lead;
+
+  const verifyAct = useMutation({
+    mutationFn: ({ id, action }: { id: number; action: "complete" | "reject" }) =>
+      action === "complete" ? api.completeVerification(id) : api.rejectVerification(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["lead-workspace", lead?.id] });
+      qc.invalidateQueries({ queryKey: ["verification-works"] });
+      qc.invalidateQueries({ queryKey: ["verification-summary"] });
+      qc.invalidateQueries({ queryKey: ["leads"] });
+    },
   });
 
   const submitForm = useMutation({
@@ -805,6 +973,7 @@ function LeadDetailModal({
       return api.submitForm(lead!.id, formData);
     },
     onSuccess: (sub) => {
+      qc.invalidateQueries({ queryKey: ["lead-workspace", lead?.id] });
       qc.invalidateQueries({ queryKey: ["lead", lead?.id] });
       qc.invalidateQueries({ queryKey: ["lead-activity", lead?.id] });
       qc.invalidateQueries({ queryKey: ["leads"] });
@@ -835,14 +1004,20 @@ function LeadDetailModal({
       .filter((f) => !!f.url);
   }, [customForm?.schema, l?.custom_data]);
 
-  useEffect(() => {
-    setFormData(valuesForSchema(fillSchema, l?.custom_data as Record<string, unknown>));
-    submitForm.reset();
-  }, [l?.id, fillSchema]);
+  const leadIdForEffect = lead?.id;
+  const loadedLeadId = l?.id;
+  const loadedCustomData = l?.custom_data;
+  const resetModalSubmitRef = useRef<() => void>(() => undefined);
+  resetModalSubmitRef.current = submitForm.reset;
 
   useEffect(() => {
-    if (lead) setTab("profile");
-  }, [lead?.id]);
+    setFormData(valuesForSchema(fillSchema, loadedCustomData as Record<string, unknown>));
+    resetModalSubmitRef.current();
+  }, [loadedLeadId, loadedCustomData, fillSchema]);
+
+  useEffect(() => {
+    if (leadIdForEffect) setTab("profile");
+  }, [leadIdForEffect]);
 
   useEffect(() => {
     if (!lead) return;
@@ -957,13 +1132,27 @@ function LeadDetailModal({
               <ProfileField label="Status" value={l.status_display} />
               <ProfileField label="Follow-up" value={l.follow_up_date || "Not set"} />
               <ProfileField label="Mobile" value={l.merchant_mobile || "—"} />
+              <ProfileField label="Submitted By" value={l.submitted_by_name || "Not submitted yet"} />
+              <ProfileField
+                label="Submitted On"
+                value={l.submitted_at ? new Date(l.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—"}
+              />
+              {l.first_submitted_by_name && (
+                <ProfileField
+                  label="First Submitted"
+                  value={`${l.first_submitted_by_name}${l.first_submitted_at ? ` (${new Date(l.first_submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })})` : ""}`}
+                />
+              )}
+              {l.last_updated_by_name && l.last_updated_by_name !== l.submitted_by_name && (
+                <ProfileField label="Last Edited By" value={l.last_updated_by_name} />
+              )}
               {l.brand_name ? <ProfileField label="Brand" value={l.brand_name} /> : null}
               {l.merchant_email ? <ProfileField label="Email" value={l.merchant_email} /> : null}
             </dl>
           )}
 
           {tab === "form" && customForm && (
-            <div>
+            <div className="space-y-5">
               <DynamicForm
                 schema={fillSchema}
                 values={formData}
@@ -988,6 +1177,27 @@ function LeadDetailModal({
                   {submitForm.isPending ? "Saving..." : "Save Form"}
                 </Button>
               )}
+
+              {(workspace?.submission_history || l.submission_history || []).length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-950/40">
+                  <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Form Submission History
+                  </p>
+                  <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {(workspace?.submission_history || l.submission_history || []).map((h) => (
+                      <div key={h.id} className="flex items-center justify-between gap-3 py-2 text-xs">
+                        <div>
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">{h.submitted_by_name || "System"}</span>
+                          <span className="text-slate-500"> · {h.action_display} ({h.answer_count} fields)</span>
+                        </div>
+                        <span className="shrink-0 tabular-nums text-slate-500">
+                          {new Date(h.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -996,14 +1206,47 @@ function LeadDetailModal({
           )}
 
           {tab === "documents" && (
-            <DocumentsPanel
-              leadId={l.id}
-              doc={doc}
-              formFiles={formFileUploads}
-              canVerify={!!me && (me.role === "Admin" || me.role === "TL" || me.role === "Manager")}
-            />
+            <div className="space-y-4">
+              {workspace?.verification_work && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/40">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Verification Work</p>
+                    <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                      {workspace.verification_work.status_display || workspace.verification_work.status}
+                      {workspace.verification_work.assigned_to_name ? ` · Assigned: ${workspace.verification_work.assigned_to_name}` : " · Unassigned"}
+                    </p>
+                  </div>
+                  {me && (["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role) || workspace.verification_work.assigned_to === me.id) &&
+                    !["done", "rejected"].includes(workspace.verification_work.status) && (
+                    <div className="flex gap-2">
+                      <Button
+                        className="h-8 bg-emerald-600 px-3 text-xs hover:bg-emerald-700"
+                        disabled={verifyAct.isPending}
+                        onClick={() => verifyAct.mutate({ id: workspace.verification_work!.id, action: "complete" })}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        variant="danger"
+                        className="h-8 px-3 text-xs"
+                        disabled={verifyAct.isPending}
+                        onClick={() => verifyAct.mutate({ id: workspace.verification_work!.id, action: "reject" })}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <DocumentsPanel
+                leadId={l.id}
+                doc={doc}
+                formFiles={formFileUploads}
+                canVerify={!!me && (me.role === "Admin" || me.role === "TL" || me.role === "Manager")}
+              />
+            </div>
           )}
-          {tab === "notes" && <LeadActivityTimeline leadId={l.id} />}
+          {tab === "notes" && <LeadActivityTimeline leadId={l.id} initialEvents={workspace?.activity} />}
         </div>
       </motion.div>
     </div>

@@ -43,13 +43,30 @@ final visitsProvider = FutureProvider.autoDispose<List<VisitItem>>((ref) async {
   return list.whereType<Map>().map((e) => VisitItem.fromJson(Map<String, dynamic>.from(e))).toList();
 });
 
+final visitStatusFilterProvider = StateProvider<String>((ref) => '');
+final visitDateFilterProvider = StateProvider<String>((ref) => ''); // '', 'today', 'upcoming'
+final visitTeamFilterProvider = StateProvider<int?>((ref) => null);
+final visitBdmFilterProvider = StateProvider<int?>((ref) => null);
+final visitSearchFilterProvider = StateProvider<String>((ref) => '');
+
 final allVisitsProvider = FutureProvider.autoDispose<List<VisitItem>>((ref) async {
   final projectId = ref.watch(activeProjectProvider);
+  final statusFilter = ref.watch(visitStatusFilterProvider);
+  final dateFilter = ref.watch(visitDateFilterProvider);
+  final teamId = ref.watch(visitTeamFilterProvider);
+  final bdmId = ref.watch(visitBdmFilterProvider);
+  final searchQ = ref.watch(visitSearchFilterProvider);
   final api = ref.watch(apiClientProvider);
-  final res = await api.get(
-    '/api/visits/',
-    query: {'project': ?projectId},
-  );
+  final q = <String, dynamic>{
+    'project': ?projectId,
+    if (statusFilter.isNotEmpty) 'status': statusFilter,
+    if (dateFilter == 'today') 'today': '1',
+    if (dateFilter == 'upcoming') 'upcoming': '1',
+    'team': ?teamId,
+    'bdm': ?bdmId,
+    if (searchQ.trim().isNotEmpty) 'q': searchQ.trim(),
+  };
+  final res = await api.get('/api/visits/', query: q);
   final raw = res.data;
   final list = raw is List
       ? raw
@@ -59,12 +76,24 @@ final allVisitsProvider = FutureProvider.autoDispose<List<VisitItem>>((ref) asyn
   return list.whereType<Map>().map((e) => VisitItem.fromJson(Map<String, dynamic>.from(e))).toList();
 });
 
+final followUpSearchFilterProvider = StateProvider<String>((ref) => '');
+final followUpTeamFilterProvider = StateProvider<int?>((ref) => null);
+final followUpBdmFilterProvider = StateProvider<int?>((ref) => null);
+
 final followUpsProvider = FutureProvider.autoDispose<FollowUpsHub>((ref) async {
   final projectId = ref.watch(activeProjectProvider);
+  final searchQ = ref.watch(followUpSearchFilterProvider);
+  final teamId = ref.watch(followUpTeamFilterProvider);
+  final bdmId = ref.watch(followUpBdmFilterProvider);
   final api = ref.watch(apiClientProvider);
   final res = await api.get(
     '/api/follow-ups/',
-    query: {'project': ?projectId},
+    query: {
+      'project': ?projectId,
+      'team': ?teamId,
+      'bdm': ?bdmId,
+      if (searchQ.trim().isNotEmpty) 'q': searchQ.trim(),
+    },
   );
   return FollowUpsHub.fromJson(Map<String, dynamic>.from(res.data as Map));
 });
@@ -88,6 +117,13 @@ final leadDetailProvider = FutureProvider.autoDispose.family<LeadItem, int>((ref
   final api = ref.watch(apiClientProvider);
   final res = await api.get('/api/leads/$id/');
   return LeadItem.fromJson(Map<String, dynamic>.from(res.data as Map));
+});
+
+/// Single-call Lead Workspace (lead + custom form + history + activity + products + verification).
+final leadWorkspaceProvider = FutureProvider.autoDispose.family<LeadWorkspace, int>((ref, id) async {
+  final api = ref.watch(apiClientProvider);
+  final res = await api.get('/api/leads/$id/workspace/');
+  return LeadWorkspace.fromJson(Map<String, dynamic>.from(res.data as Map));
 });
 
 final leadActivityProvider =

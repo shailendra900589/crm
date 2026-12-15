@@ -59,6 +59,43 @@ def can_assign_verification(user):
     return user.role in (User.Role.ADMIN, User.Role.SUPERADMIN, User.Role.MANAGER, User.Role.TL)
 
 
+def can_delete_leads(user):
+    return user.role in (User.Role.ADMIN, User.Role.SUPERADMIN, User.Role.MANAGER)
+
+
+def can_manage_merchants(user):
+    return user.role in (User.Role.ADMIN, User.Role.SUPERADMIN, User.Role.MANAGER, User.Role.TL)
+
+
+def build_me_payload(user) -> dict:
+    """Unified /api/me/ payload reused across login, /api/me/, and /api/mobile/bootstrap/."""
+    from .entitlements import ensure_org_entitlements
+    from .page_access import allowed_pages_for_user
+    from .serializers import OrganizationSerializer, UserSerializer
+
+    org = getattr(user, "organization", None)
+    if org is not None:
+        ensure_org_entitlements(org)
+        org.refresh_from_db()
+        try:
+            from .org_roles import ensure_org_roles
+
+            ensure_org_roles(org)
+        except Exception:
+            pass
+
+    data = UserSerializer(user).data
+    data["allowed_pages"] = allowed_pages_for_user(user)
+    allowed = user_has_crm_pro_mobile_access(user)
+    data["crm_pro_mobile_access"] = allowed
+    data["crm_pro_mobile_reason"] = None if allowed else (
+        "CRM Pro mobile is not enabled for your account or project. Ask your Admin."
+    )
+    data["organization_detail"] = OrganizationSerializer(org).data if org else None
+    data["is_superadmin"] = user.role == User.Role.SUPERADMIN
+    return data
+
+
 def can_edit_lead_data(user, lead=None):
     if not user or not getattr(user, "is_authenticated", False):
         return False

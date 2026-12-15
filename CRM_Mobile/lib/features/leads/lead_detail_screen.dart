@@ -21,16 +21,29 @@ class LeadDetailScreen extends ConsumerStatefulWidget {
 class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
   bool _busy = false;
 
+  String _fmtDt(String? raw) {
+    if (raw == null || raw.isEmpty) return '—';
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return raw.replaceFirst('T', ' ').substring(0, raw.length.clamp(0, 16));
+    return DateFormat('dd MMM yyyy, hh:mm a').format(dt);
+  }
+
+  void _invalidateWorkspace() {
+    ref.invalidate(leadWorkspaceProvider(widget.leadId));
+    ref.invalidate(leadDetailProvider(widget.leadId));
+    ref.invalidate(leadActivityProvider(widget.leadId));
+    ref.invalidate(leadsProvider);
+    ref.invalidate(followUpsProvider);
+    ref.invalidate(dashboardProvider);
+    ref.invalidate(mobileWorkspaceProvider);
+  }
+
   Future<void> _patch(Map<String, dynamic> data) async {
     setState(() => _busy = true);
     try {
       final api = ref.read(apiClientProvider);
       await api.patch('/api/leads/${widget.leadId}/', data: data);
-      ref.invalidate(leadDetailProvider(widget.leadId));
-      ref.invalidate(leadsProvider);
-      ref.invalidate(followUpsProvider);
-      ref.invalidate(dashboardProvider);
-      ref.invalidate(leadActivityProvider(widget.leadId));
+      _invalidateWorkspace();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved')));
       }
@@ -60,9 +73,7 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
       await api.patch('/api/leads/${widget.leadId}/follow_up/', data: {
         'follow_up_date': DateFormat('yyyy-MM-dd').format(picked),
       });
-      ref.invalidate(leadDetailProvider(widget.leadId));
-      ref.invalidate(followUpsProvider);
-      ref.invalidate(leadsProvider);
+      _invalidateWorkspace();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -81,7 +92,7 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: Text('Log call', style: TextStyle(fontWeight: FontWeight.w800)),
+          title: const Text('Log call', style: TextStyle(fontWeight: FontWeight.w800)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -119,9 +130,7 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
         'outcome': outcome,
         if (noteText.isNotEmpty) 'notes': noteText,
       });
-      ref.invalidate(leadDetailProvider(widget.leadId));
-      ref.invalidate(leadActivityProvider(widget.leadId));
-      ref.invalidate(leadsProvider);
+      _invalidateWorkspace();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Call logged')));
       }
@@ -138,118 +147,142 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final leadAsync = ref.watch(leadDetailProvider(widget.leadId));
-    final activity = ref.watch(leadActivityProvider(widget.leadId));
-    final products = ref.watch(productsProvider);
+    final wsAsync = ref.watch(leadWorkspaceProvider(widget.leadId));
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Lead', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.ocean)),
+        title: const Text('Lead Workspace', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.ocean)),
         actions: [
           IconButton(
-            onPressed: () {
-              ref.invalidate(leadDetailProvider(widget.leadId));
-              ref.invalidate(leadActivityProvider(widget.leadId));
-            },
+            onPressed: _invalidateWorkspace,
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
-      body: leadAsync.when(
+      body: wsAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text('$e')),
-        data: (lead) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-          children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      lead.merchantName,
-                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: AppColors.ocean),
-                    ),
-                    const SizedBox(height: 6),
-                    Text([
-                      if (lead.merchantMobile.isNotEmpty) lead.merchantMobile,
-                      if (lead.merchantCity.isNotEmpty) lead.merchantCity,
-                      if (lead.productName != null) lead.productName!,
-                      if (lead.bdmName != null && lead.bdmName!.isNotEmpty) 'BDM ${lead.bdmName}',
-                    ].join(' · ')),
-                    if (lead.brandName.isNotEmpty)
-                      Text(lead.brandName, style: TextStyle(color: AppColors.ink.withValues(alpha: 0.55))),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        Chip(label: Text(lead.statusDisplay), backgroundColor: AppColors.mist),
-                        if (lead.followUpDate != null && lead.followUpDate!.isNotEmpty)
-                          Chip(
-                            avatar: const Icon(Icons.event, size: 16),
-                            label: Text('FU ${lead.followUpDate!.substring(0, 10)}'),
+        data: (ws) {
+          final lead = ws.lead;
+          final products = ws.products;
+          final form = ws.customForm;
+          final schemaLabels = <String, String>{
+            for (final f in form?.schema ?? const <FormFieldModel>[]) f.fieldId: f.label,
+          };
+          final filledAnswers = lead.customData.entries
+              .where((e) => e.value != null && '${e.value}'.trim().isNotEmpty)
+              .toList();
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        lead.merchantName,
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: AppColors.ocean),
+                      ),
+                      const SizedBox(height: 6),
+                      Text([
+                        if (lead.merchantMobile.isNotEmpty) lead.merchantMobile,
+                        if (lead.merchantCity.isNotEmpty) lead.merchantCity,
+                        if (lead.productName != null) lead.productName!,
+                        if (lead.bdmName != null && lead.bdmName!.isNotEmpty) 'BDM ${lead.bdmName}',
+                      ].join(' · ')),
+                      if (lead.brandName.isNotEmpty)
+                        Text(lead.brandName, style: TextStyle(color: AppColors.ink.withValues(alpha: 0.55))),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          Chip(label: Text(lead.statusDisplay), backgroundColor: AppColors.mist),
+                          if (lead.followUpDate != null && lead.followUpDate!.isNotEmpty)
+                            Chip(
+                              avatar: const Icon(Icons.event, size: 16),
+                              label: Text('FU ${lead.followUpDate!.substring(0, 10)}'),
+                            ),
+                          if (ws.verificationStatusDisplay != null)
+                            Chip(
+                              avatar: const Icon(Icons.verified_outlined, size: 16),
+                              label: Text('Verify: ${ws.verificationStatusDisplay}'),
+                            ),
+                        ],
+                      ),
+                      if (lead.submittedByName != null || lead.submittedAt != null) ...[
+                        const Divider(height: 20),
+                        Text(
+                          'Submitted by: ${lead.submittedByName ?? '—'} · ${_fmtDt(lead.submittedAt)}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        if (lead.firstSubmittedByName != null && lead.firstSubmittedByName != lead.submittedByName)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              'First submitted: ${lead.firstSubmittedByName} · ${_fmtDt(lead.firstSubmittedAt)}',
+                              style: TextStyle(fontSize: 11, color: AppColors.ink.withValues(alpha: 0.6)),
+                            ),
                           ),
                       ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Text('Quick actions', style: TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: _busy ? null : () => context.push('/form?lead=${lead.id}'),
-                  icon: const Icon(Icons.dynamic_form_rounded),
-                  label: const Text('Open form'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: _busy ? null : _logCall,
-                  icon: const Icon(Icons.call_rounded),
-                  label: const Text('Log call'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : () => _pickFollowUp(lead),
-                  icon: const Icon(Icons.calendar_month_rounded),
-                  label: const Text('Follow-up'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Status', style: TextStyle(fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      key: ValueKey('status-${lead.status}'),
-                      initialValue: LeadItem.statusOptions.any((e) => e.key == lead.status) ? lead.status : null,
-                      items: LeadItem.statusOptions
-                          .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-                          .toList(),
-                      onChanged: _busy
-                          ? null
-                          : (v) {
-                              if (v != null) _patch({'status': v});
-                            },
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('Product', style: TextStyle(fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 8),
-                    products.when(
-                      data: (list) => DropdownButtonFormField<int>(
+              const SizedBox(height: 12),
+              const Text('Quick actions', style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _busy ? null : () => context.push('/form?lead=${lead.id}'),
+                    icon: const Icon(Icons.dynamic_form_rounded),
+                    label: Text(filledAnswers.isEmpty ? 'Fill Form' : 'Update Form'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: _busy ? null : _logCall,
+                    icon: const Icon(Icons.call_rounded),
+                    label: const Text('Log call'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _pickFollowUp(lead),
+                    icon: const Icon(Icons.calendar_month_rounded),
+                    label: const Text('Follow-up'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Status & Product', style: TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('status-${lead.status}'),
+                        initialValue: LeadItem.statusOptions.any((e) => e.key == lead.status) ? lead.status : null,
+                        items: LeadItem.statusOptions
+                            .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+                            .toList(),
+                        onChanged: _busy
+                            ? null
+                            : (v) {
+                                if (v != null) _patch({'status': v});
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int>(
                         key: ValueKey('product-${lead.product}'),
                         initialValue:
-                            lead.product != null && list.any((p) => p.id == lead.product) ? lead.product : null,
-                        items: list.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
+                            lead.product != null && products.any((p) => p.id == lead.product) ? lead.product : null,
+                        items: products.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
                         onChanged: _busy
                             ? null
                             : (v) {
@@ -257,46 +290,84 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
                               },
                         decoration: const InputDecoration(hintText: 'Select product'),
                       ),
-                      loading: () => const LinearProgressIndicator(),
-                      error: (e, _) => Text('$e'),
-                    ),
-                    if (lead.notes.isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      const Text('Notes', style: TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 6),
-                      Text(lead.notes, style: const TextStyle(fontSize: 13, height: 1.4)),
+                      if (lead.notes.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        const Text('Notes', style: TextStyle(fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 6),
+                        Text(lead.notes, style: const TextStyle(fontSize: 13, height: 1.4)),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-            const Text('Activity', style: TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            activity.when(
-              data: (events) {
-                if (events.isEmpty) return const Text('No activity yet');
-                return Column(
-                  children: events.take(20).map((e) {
-                    return Card(
-                      child: ListTile(
-                        dense: true,
-                        title: Text(e.title, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: Text([
-                          if (e.detail.isNotEmpty) e.detail,
-                          if (e.actor.isNotEmpty) e.actor,
-                          if (e.at.isNotEmpty) e.at.length > 16 ? e.at.substring(0, 16) : e.at,
-                        ].join(' · ')),
+              if (filledAnswers.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text('Submitted Form Answers', style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      children: filledAnswers.map((entry) {
+                        final label = schemaLabels[entry.key] ?? entry.key.replaceAll('_', ' ');
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: Text(label, style: TextStyle(fontSize: 12, color: AppColors.ink.withValues(alpha: 0.65))),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Text('${entry.value}', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+              if (ws.submissionHistory.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text('Submission History', style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                ...ws.submissionHistory.take(15).map(
+                      (h) => Card(
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.history_rounded, color: AppColors.ocean),
+                          title: Text('${h.submittedByName ?? 'System'} · ${h.actionDisplay}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: Text('${h.answerCount} fields · ${_fmtDt(h.submittedAt)}'),
+                        ),
                       ),
-                    );
-                  }).toList(),
-                );
-              },
-              loading: () => const LinearProgressIndicator(),
-              error: (e, _) => Text('$e'),
-            ),
-          ],
-        ),
+                    ),
+              ],
+              const SizedBox(height: 16),
+              const Text('Activity', style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              if (ws.activity.isEmpty)
+                const Text('No activity yet')
+              else
+                ...ws.activity.take(20).map(
+                      (e) => Card(
+                        child: ListTile(
+                          dense: true,
+                          title: Text(e.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: Text([
+                            if (e.detail.isNotEmpty) e.detail,
+                            if (e.actor.isNotEmpty) e.actor,
+                            if (e.at.isNotEmpty) _fmtDt(e.at),
+                          ].join(' · ')),
+                        ),
+                      ),
+                    ),
+            ],
+          );
+        },
       ),
     );
   }

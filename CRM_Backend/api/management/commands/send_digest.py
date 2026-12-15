@@ -27,11 +27,13 @@ class Command(BaseCommand):
             user_id = user.id
 
         result = send_daily_digest(user_id=user_id)
+        errs = result.get("errors")
+        err_list = errs if isinstance(errs, list) else []
         self.stdout.write(
             self.style.SUCCESS(
                 f"Digest done — sent={result.get('sent')} skipped={result.get('skipped')} "
-                f"errors={len(result.get('errors') or [])}"
+                f"errors={len(err_list)}"
             )
         )
-        for err in result.get("errors") or []:
+        for err in err_list:
             self.stderr.write(self.style.WARNING(f"  {err}"))

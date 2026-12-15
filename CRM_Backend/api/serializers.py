@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
 from .models import (
@@ -6,6 +7,7 @@ from .models import (
     BulkUploadJob,
     CustomForm,
     FormSubmission,
+    FormSubmissionHistory,
     Lead,
     LeadDocument,
     LeadVisit,
@@ -398,6 +400,33 @@ class LeadDocumentSerializer(serializers.ModelSerializer):
         return obj.verified_by.get_full_name() or obj.verified_by.username
 
 
+class FormSubmissionHistorySerializer(serializers.ModelSerializer):
+    submitted_by_name = serializers.SerializerMethodField()
+    action_display = serializers.CharField(source="get_action_display", read_only=True)
+    answer_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FormSubmissionHistory
+        fields = [
+            "id",
+            "action",
+            "action_display",
+            "submitted_by",
+            "submitted_by_name",
+            "submitted_at",
+            "answer_count",
+            "meta",
+        ]
+
+    def get_submitted_by_name(self, obj):
+        u = getattr(obj, "submitted_by", None)
+        return (u.get_full_name() or "").strip() or u.username if u else None
+
+    def get_answer_count(self, obj):
+        answers = obj.answers or {}
+        return sum(1 for v in answers.values() if v not in (None, "", [], {}))
+
+
 class LeadSerializer(serializers.ModelSerializer):
     merchant_name = serializers.CharField(source="merchant.name", read_only=True)
     merchant_mobile = serializers.CharField(source="merchant.mobile", read_only=True)
@@ -409,6 +438,16 @@ class LeadSerializer(serializers.ModelSerializer):
     bdm_name = serializers.SerializerMethodField()
     documents = LeadDocumentSerializer(many=True, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    submitted_by = serializers.SerializerMethodField()
+    submitted_by_name = serializers.SerializerMethodField()
+    submitted_at = serializers.SerializerMethodField()
+    first_submitted_by = serializers.SerializerMethodField()
+    first_submitted_by_name = serializers.SerializerMethodField()
+    first_submitted_at = serializers.SerializerMethodField()
+    last_updated_by = serializers.SerializerMethodField()
+    last_updated_by_name = serializers.SerializerMethodField()
+    submission_count = serializers.SerializerMethodField()
+    submission_history = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
@@ -416,14 +455,95 @@ class LeadSerializer(serializers.ModelSerializer):
             "id", "project", "project_name", "product", "product_name", "merchant", "merchant_name", "merchant_mobile",
             "merchant_email", "brand_name", "merchant_city", "bdm", "bdm_name",
             "status", "status_display", "follow_up_date", "notes", "custom_data",
+            "submitted_by", "submitted_by_name", "submitted_at",
+            "first_submitted_by", "first_submitted_by_name", "first_submitted_at",
+            "last_updated_by", "last_updated_by_name", "submission_count", "submission_history",
             "documents", "created_at", "updated_at",
         ]
 
+    def _user_label(self, user):
+        if not user:
+            return None
+        return (user.get_full_name() or "").strip() or user.username
+
+    def _latest_sub(self, obj):
+        subs = list(obj.form_submissions.all())
+        if not subs:
+            return None
+        return max(subs, key=lambda s: (s.submitted_at.timestamp() if s.submitted_at else 0, s.id))
+
     def get_bdm_name(self, obj):
-        return obj.bdm.get_full_name() or obj.bdm.username
+        return self._user_label(obj.bdm)
 
     def get_product_name(self, obj):
         return obj.product.name if obj.product_id else None
+
+    def get_submitted_by(self, obj):
+        sub = self._latest_sub(obj)
+        return sub.submitted_by_id if sub else None
+
+    def get_submitted_by_name(self, obj):
+        sub = self._latest_sub(obj)
+        return self._user_label(sub.submitted_by) if sub and sub.submitted_by_id else None
+
+    def get_submitted_at(self, obj):
+        sub = self._latest_sub(obj)
+        if not sub or not sub.submitted_at:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(sub.submitted_at).isoformat()
+
+    def get_first_submitted_by(self, obj):
+        sub = self._latest_sub(obj)
+        if not sub:
+            return None
+        return sub.first_submitted_by_id or sub.submitted_by_id
+
+    def get_first_submitted_by_name(self, obj):
+        sub = self._latest_sub(obj)
+        if not sub:
+            return None
+        u = getattr(sub, "first_submitted_by", None) or getattr(sub, "submitted_by", None)
+        return self._user_label(u)
+
+    def get_first_submitted_at(self, obj):
+        sub = self._latest_sub(obj)
+        if not sub:
+            return None
+        dt = sub.first_submitted_at or sub.submitted_at
+        if not dt:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(dt).isoformat()
+
+    def get_last_updated_by(self, obj):
+        sub = self._latest_sub(obj)
+        return sub.last_updated_by_id if sub else None
+
+    def get_last_updated_by_name(self, obj):
+        sub = self._latest_sub(obj)
+        if not sub:
+            return None
+        u = getattr(sub, "last_updated_by", None) or getattr(sub, "submitted_by", None)
+        return self._user_label(u)
+
+    def get_submission_count(self, obj):
+        if hasattr(obj, "_prefetched_objects_cache") and "submission_history" in obj._prefetched_objects_cache:
+            return len(obj._prefetched_objects_cache["submission_history"])
+        if self.context.get("include_history"):
+            return obj.submission_history.count()
+        return 1 if self._latest_sub(obj) else 0
+
+    def get_submission_history(self, obj):
+        if hasattr(obj, "_prefetched_objects_cache") and "submission_history" in obj._prefetched_objects_cache:
+            events = list(obj._prefetched_objects_cache["submission_history"])[:20]
+            return FormSubmissionHistorySerializer(events, many=True).data
+        if self.context.get("include_history"):
+            events = list(obj.submission_history.select_related("submitted_by")[:20])
+            return FormSubmissionHistorySerializer(events, many=True).data
+        return []
 
 
 class LeadWriteSerializer(serializers.ModelSerializer):
@@ -438,18 +558,23 @@ class LeadCreateSerializer(serializers.Serializer):
     merchant_mobile = serializers.CharField(max_length=15)
     merchant_email = serializers.EmailField(required=False, allow_blank=True, default="")
     brand_name = serializers.CharField(required=False, allow_blank=True, default="")
-    city = serializers.CharField(required=False, allow_blank=True, default="")
+    city = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+    merchant_city = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
     product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all(), required=False, allow_null=True)
     status = serializers.ChoiceField(choices=Lead.Status.choices, default=Lead.Status.INTERESTED)
     follow_up_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     bdm = serializers.PrimaryKeyRelatedField(
-        queryset=User.objects.filter(role__in=[User.Role.BDM, User.Role.TL]),
+        queryset=User.objects.filter(is_active_user=True),
         required=False,
         allow_null=True,
     )
     force = serializers.BooleanField(required=False, default=False, write_only=True)
     fresh_direct = serializers.BooleanField(required=False, default=False, write_only=True)
+    answers = serializers.DictField(required=False, default=None, allow_null=True, write_only=True)
+    custom_data = serializers.DictField(required=False, default=None, allow_null=True, write_only=True)
+    remarks = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    visit_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
 
     def validate_project(self, project):
         from .permissions import user_can_access_project
@@ -458,6 +583,20 @@ class LeadCreateSerializer(serializers.Serializer):
         if not user_can_access_project(user, project.id):
             raise serializers.ValidationError("You do not have access to this project.")
         return project
+
+    def validate_bdm(self, bdm):
+        if bdm is None:
+            return None
+        from .permissions import users_for_user
+
+        actor = self.context["request"].user
+        if bdm.role == User.Role.BDM or actor.id == bdm.id:
+            if actor.organization_id and bdm.organization_id != actor.organization_id:
+                raise serializers.ValidationError("Assignee belongs to another company.")
+            return bdm
+        if not users_for_user(actor).filter(id=bdm.id).exists():
+            raise serializers.ValidationError("Cannot assign lead to this user.")
+        return bdm
 
     def validate(self, attrs):
         product = attrs.get("product")
@@ -468,35 +607,108 @@ class LeadCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Fresh Direct is turned off for this project. Open an existing lead instead."
             )
+        # Validate inline form answers atomically if sent
+        raw_answers = attrs.get("answers")
+        if raw_answers is None:
+            raw_answers = attrs.get("custom_data")
+        if isinstance(raw_answers, dict) and raw_answers:
+            form = getattr(project, "custom_form", None)
+            if form is None:
+                form = CustomForm.objects.filter(project=project, is_active=True).first()
+            if form and form.is_active:
+                from .permissions import effective_form_schema, validate_form_answers
+
+                schema = effective_form_schema(form)
+                errors = validate_form_answers(schema, raw_answers)
+                if errors:
+                    raise serializers.ValidationError({"answers": errors})
         return attrs
 
     def create(self, validated_data):
         validated_data.pop("force", None)
         validated_data.pop("fresh_direct", None)
+        raw_answers = validated_data.pop("answers", None)
+        raw_custom = validated_data.pop("custom_data", None)
+        answers = raw_answers if raw_answers is not None else raw_custom
+        remarks = (validated_data.pop("remarks", "") or "").strip()
+        visit_id = validated_data.pop("visit_id", None)
+        city_val = (validated_data.pop("city", "") or validated_data.pop("merchant_city", "") or "").strip()
+
         user = self.context["request"].user
         project = validated_data["project"]
         bdm = validated_data.pop("bdm", None) or user
         if user.role == User.Role.BDM:
             bdm = user
-        merchant, _ = Merchant.objects.update_or_create(
-            project=project,
-            mobile=validated_data["merchant_mobile"],
-            defaults={
-                "name": validated_data["merchant_name"],
-                "email": validated_data.get("merchant_email", ""),
-                "brand_name": validated_data.get("brand_name", ""),
-                "city": validated_data.get("city", ""),
-            },
-        )
-        return Lead.objects.create(
-            project=project,
-            product=validated_data.get("product"),
-            merchant=merchant,
-            bdm=bdm,
-            status=validated_data.get("status", Lead.Status.INTERESTED),
-            follow_up_date=validated_data.get("follow_up_date"),
-            notes=validated_data.get("notes", ""),
-        )
+
+        mobile = validated_data["merchant_mobile"].strip()
+        with transaction.atomic():
+            merchant, created = Merchant.objects.get_or_create(
+                project=project,
+                mobile=mobile,
+                defaults={
+                    "name": validated_data["merchant_name"].strip(),
+                    "email": validated_data.get("merchant_email", ""),
+                    "brand_name": validated_data.get("brand_name", ""),
+                    "city": city_val,
+                },
+            )
+            if not created:
+                # Only enrich blank fields; never overwrite existing merchant metadata for duplicate leads.
+                m_updates = []
+                if not merchant.email and validated_data.get("merchant_email"):
+                    merchant.email = validated_data["merchant_email"]
+                    m_updates.append("email")
+                if not merchant.brand_name and validated_data.get("brand_name"):
+                    merchant.brand_name = validated_data["brand_name"]
+                    m_updates.append("brand_name")
+                if not merchant.city and city_val:
+                    merchant.city = city_val
+                    m_updates.append("city")
+                if m_updates:
+                    merchant.save(update_fields=m_updates)
+
+            notes_val = validated_data.get("notes", "") or ""
+            if remarks:
+                notes_val = f"{notes_val}\nForm remarks: {remarks}".strip() if notes_val else f"Form remarks: {remarks}"
+
+            lead = Lead.objects.create(
+                project=project,
+                product=validated_data.get("product"),
+                merchant=merchant,
+                bdm=bdm,
+                status=validated_data.get("status", Lead.Status.INTERESTED),
+                follow_up_date=validated_data.get("follow_up_date"),
+                notes=notes_val,
+            )
+
+            if isinstance(answers, dict) and answers:
+                form = getattr(project, "custom_form", None)
+                if form is None:
+                    form = CustomForm.objects.filter(project=project, is_active=True).first()
+                if form and form.is_active:
+                    if not form.enable_collection:
+                        for f in form.schema or []:
+                            if f.get("metric_role") == "collection" and f.get("field_id"):
+                                answers.pop(f["field_id"], None)
+                    from .form_sync import sync_lead_form_data
+
+                    sync_lead_form_data(
+                        lead,
+                        answers,
+                        actor=user,
+                        form=form,
+                        action=FormSubmissionHistory.Action.SUBMITTED,
+                        meta={"source": "lead_create"},
+                    )
+                    if visit_id:
+                        from django.utils import timezone as dj_tz
+
+                        visit = LeadVisit.objects.filter(id=visit_id, lead=lead).first()
+                        if visit:
+                            visit.status = LeadVisit.Status.COMPLETED
+                            visit.completed_at = dj_tz.now()
+                            visit.save(update_fields=["status", "completed_at"])
+        return lead
 
 
 class LeadUpdateSerializer(serializers.ModelSerializer):
@@ -504,16 +716,29 @@ class LeadUpdateSerializer(serializers.ModelSerializer):
     merchant_mobile = serializers.CharField(required=False)
     merchant_email = serializers.EmailField(required=False, allow_blank=True)
     brand_name = serializers.CharField(required=False, allow_blank=True)
-    city = serializers.CharField(required=False, allow_blank=True)
+    city = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    merchant_city = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
     class Meta:
         model = Lead
         fields = [
             "status", "follow_up_date", "notes", "custom_data", "product",
-            "merchant_name", "merchant_mobile", "merchant_email", "brand_name", "city",
+            "merchant_name", "merchant_mobile", "merchant_email", "brand_name", "city", "merchant_city",
         ]
 
+    def validate_product(self, product):
+        if product and self.instance and product.project_id != self.instance.project_id:
+            raise serializers.ValidationError("Product must belong to the lead's project.")
+        return product
+
     def update(self, instance, validated_data):
+        if "merchant_city" in validated_data and "city" not in validated_data:
+            validated_data["city"] = validated_data.pop("merchant_city")
+        else:
+            validated_data.pop("merchant_city", None)
+        if validated_data.get("city") is None and "city" in validated_data:
+            validated_data["city"] = ""
+
         merchant_map = {
             "merchant_name": "name",
             "merchant_mobile": "mobile",
@@ -521,10 +746,30 @@ class LeadUpdateSerializer(serializers.ModelSerializer):
             "brand_name": "brand_name",
             "city": "city",
         }
+        merchant_updates = {}
         for key, field in merchant_map.items():
             if key in validated_data:
-                setattr(instance.merchant, field, validated_data.pop(key))
-        instance.merchant.save()
+                merchant_updates[field] = validated_data.pop(key)
+
+        if merchant_updates:
+            if "mobile" in merchant_updates:
+                new_mob = str(merchant_updates["mobile"]).strip()
+                merchant_updates["mobile"] = new_mob
+                clash = Merchant.objects.filter(
+                    project_id=instance.project_id,
+                    mobile=new_mob,
+                ).exclude(id=instance.merchant_id).first()
+                if clash:
+                    raise serializers.ValidationError(
+                        {"merchant_mobile": "Another merchant in this project already uses this mobile."}
+                    )
+            for field, val in merchant_updates.items():
+                setattr(instance.merchant, field, val)
+            try:
+                instance.merchant.save()
+            except IntegrityError:
+                raise serializers.ValidationError({"merchant_mobile": "Duplicate merchant mobile in project."})
+
         custom_changed = "custom_data" in validated_data
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -532,8 +777,17 @@ class LeadUpdateSerializer(serializers.ModelSerializer):
         if custom_changed:
             from .form_sync import sync_lead_form_data
 
-            actor = self.context.get("request").user if self.context.get("request") else None
-            sync_lead_form_data(instance, instance.custom_data or {}, actor=actor, bump_submitted_at=True)
+            req = self.context.get("request")
+            actor = getattr(req, "user", None) if req else None
+            sync_lead_form_data(
+                instance,
+                instance.custom_data or {},
+                actor=actor,
+                bump_submitted_at=False,
+                preserve_submitter=True,
+                action=FormSubmissionHistory.Action.UPDATED,
+                meta={"source": "lead_update"},
+            )
         return instance
 
 
@@ -625,6 +879,10 @@ class CustomFormSerializer(serializers.ModelSerializer):
 class FormSubmissionSerializer(serializers.ModelSerializer):
     lead_name = serializers.CharField(source="lead.merchant.name", read_only=True)
     submitted_by_name = serializers.SerializerMethodField()
+    first_submitted_by_name = serializers.SerializerMethodField()
+    last_updated_by_name = serializers.SerializerMethodField()
+    first_submitted_at = serializers.SerializerMethodField()
+    submitted_at = serializers.SerializerMethodField()
     project_name = serializers.CharField(source="custom_form.project.name", read_only=True)
     answer_preview = serializers.SerializerMethodField()
     answer_count = serializers.SerializerMethodField()
@@ -633,12 +891,39 @@ class FormSubmissionSerializer(serializers.ModelSerializer):
         model = FormSubmission
         fields = [
             "id", "custom_form", "lead", "lead_name", "project_name",
-            "submitted_by", "submitted_by_name", "answers", "answer_preview", "answer_count", "submitted_at",
+            "submitted_by", "submitted_by_name", "submitted_at",
+            "first_submitted_by", "first_submitted_by_name", "first_submitted_at",
+            "last_updated_by", "last_updated_by_name",
+            "answers", "answer_preview", "answer_count",
         ]
-        read_only_fields = ["submitted_by", "submitted_at"]
+        read_only_fields = ["submitted_by", "submitted_at", "first_submitted_by", "first_submitted_at", "last_updated_by"]
+
+    def _uname(self, user):
+        return (user.get_full_name() or "").strip() or user.username if user else None
 
     def get_submitted_by_name(self, obj):
-        return obj.submitted_by.get_full_name() or obj.submitted_by.username
+        return self._uname(obj.submitted_by)
+
+    def get_first_submitted_by_name(self, obj):
+        return self._uname(getattr(obj, "first_submitted_by", None) or getattr(obj, "submitted_by", None))
+
+    def get_last_updated_by_name(self, obj):
+        return self._uname(getattr(obj, "last_updated_by", None) or getattr(obj, "submitted_by", None))
+
+    def get_submitted_at(self, obj):
+        if not obj.submitted_at:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(obj.submitted_at).isoformat()
+
+    def get_first_submitted_at(self, obj):
+        dt = obj.first_submitted_at or obj.submitted_at
+        if not dt:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(dt).isoformat()
 
     def get_answer_preview(self, obj):
         from .form_sync import answer_preview
@@ -977,6 +1262,10 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="lead.project.name", read_only=True)
     bdm_name = serializers.SerializerMethodField()
     submitted_by_name = serializers.SerializerMethodField()
+    submitted_at = serializers.SerializerMethodField()
+    first_submitted_by_name = serializers.SerializerMethodField()
+    first_submitted_at = serializers.SerializerMethodField()
+    last_updated_by_name = serializers.SerializerMethodField()
     assigned_to_name = serializers.SerializerMethodField()
     assigned_by_name = serializers.SerializerMethodField()
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -996,6 +1285,10 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
             "project_name",
             "bdm_name",
             "submitted_by_name",
+            "submitted_at",
+            "first_submitted_by_name",
+            "first_submitted_at",
+            "last_updated_by_name",
             "merchant_city",
             "form_submission",
             "document",
@@ -1063,10 +1356,53 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
         lead = getattr(obj, "lead", None)
         return self._user_label(getattr(lead, "bdm", None)) if lead else None
 
+    def _submission_obj(self, obj):
+        if obj.form_submission_id and getattr(obj, "form_submission", None):
+            return obj.form_submission
+        if obj.lead_id:
+            subs = list(obj.lead.form_submissions.all())
+            if subs:
+                return max(subs, key=lambda s: (s.submitted_at.timestamp() if s.submitted_at else 0, s.id))
+        return None
+
     def get_submitted_by_name(self, obj):
-        submission = getattr(obj, "form_submission", None)
+        submission = self._submission_obj(obj)
         submitter = getattr(submission, "submitted_by", None) if submission else None
         return self._user_label(submitter) or self.get_bdm_name(obj)
+
+    def get_submitted_at(self, obj):
+        submission = self._submission_obj(obj)
+        dt = getattr(submission, "submitted_at", None) if submission else None
+        if not dt:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(dt).isoformat()
+
+    def get_first_submitted_by_name(self, obj):
+        submission = self._submission_obj(obj)
+        if not submission:
+            return self.get_bdm_name(obj)
+        u = getattr(submission, "first_submitted_by", None) or getattr(submission, "submitted_by", None)
+        return self._user_label(u) or self.get_bdm_name(obj)
+
+    def get_first_submitted_at(self, obj):
+        submission = self._submission_obj(obj)
+        if not submission:
+            return None
+        dt = getattr(submission, "first_submitted_at", None) or getattr(submission, "submitted_at", None)
+        if not dt:
+            return None
+        from django.utils import timezone
+
+        return timezone.localtime(dt).isoformat()
+
+    def get_last_updated_by_name(self, obj):
+        submission = self._submission_obj(obj)
+        if not submission:
+            return None
+        u = getattr(submission, "last_updated_by", None) or getattr(submission, "submitted_by", None)
+        return self._user_label(u)
 
     def get_assigned_to_name(self, obj):
         if not obj.assigned_to_id:

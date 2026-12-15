@@ -22,6 +22,7 @@ from .views import (
     ManagerDrilldownView,
     MeView,
     MerchantViewSet,
+    MobileWorkspaceView,
     NotificationViewSet,
     PerformanceReportView,
     ProductViewSet,
@@ -57,6 +58,7 @@ router.register("roles", OrganizationRoleViewSet, basename="org-roles")
 urlpatterns = [
     path("health/", HealthView.as_view()),
     path("me/", MeView.as_view()),
+    path("mobile/bootstrap/", MobileWorkspaceView.as_view()),
     path("me/password/", ChangePasswordView.as_view()),
     path("me/delete-account/", DeleteAccountRequestView.as_view()),
     path("search/", GlobalSearchView.as_view()),

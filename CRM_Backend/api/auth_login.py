@@ -1,6 +1,9 @@
 """CRM login helpers — platform Super Admin + JWT token obtain."""
 
+import os
+
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -8,24 +11,27 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 
 User = get_user_model()
 
-# Canonical platform Super Admin (same login page as everyone else)
-PLATFORM_SUPERADMIN_USERNAME = "Rahul"
-PLATFORM_SUPERADMIN_PASSWORD = "India@1432"
-PLATFORM_SUPERADMIN_EMAIL = "rahul@crm.local"
+# Canonical platform Super Admin (override password via env PLATFORM_SUPERADMIN_PASSWORD in production)
+PLATFORM_SUPERADMIN_USERNAME = os.getenv("PLATFORM_SUPERADMIN_USERNAME", "Rahul")
+PLATFORM_SUPERADMIN_EMAIL = os.getenv("PLATFORM_SUPERADMIN_EMAIL", "rahul@crm.local")
 
 
-def ensure_platform_superadmin() -> User:
+def ensure_platform_superadmin() -> User | None:
     """
-    Idempotently create/repair Super Admin Rahul so platform login always works
-    even if seed was never run on the server.
+    Create platform Super Admin on initial setup if no active Super Admin exists yet.
+    When an existing password is already set, only update via explicit PLATFORM_SUPERADMIN_PASSWORD env.
     """
     user = User.objects.filter(username__iexact=PLATFORM_SUPERADMIN_USERNAME).first()
+    env_pass = os.getenv("PLATFORM_SUPERADMIN_PASSWORD", "")
     if not user:
+        if User.objects.filter(role=User.Role.SUPERADMIN, is_active_user=True).exists():
+            return User.objects.filter(role=User.Role.SUPERADMIN, is_active_user=True).first()
+        init_pw = env_pass or "India@1432"
         user = User.objects.create_user(
             username=PLATFORM_SUPERADMIN_USERNAME,
             email=PLATFORM_SUPERADMIN_EMAIL,
-            password=PLATFORM_SUPERADMIN_PASSWORD,
-            first_name="Rahul",
+            password=init_pw,
+            first_name=PLATFORM_SUPERADMIN_USERNAME,
             role=User.Role.SUPERADMIN,
             is_staff=True,
             is_superuser=True,
@@ -34,51 +40,39 @@ def ensure_platform_superadmin() -> User:
         )
         user.organization = None
         user.save(update_fields=["organization"])
-    else:
-        update_fields = []
-        user.username = PLATFORM_SUPERADMIN_USERNAME
-        if user.role != User.Role.SUPERADMIN:
-            user.role = User.Role.SUPERADMIN
-            update_fields.append("role")
-        if user.organization_id is not None:
-            user.organization = None
-            update_fields.append("organization")
-        if not user.is_active:
-            user.is_active = True
-            update_fields.append("is_active")
-        if not user.is_active_user:
-            user.is_active_user = True
-            update_fields.append("is_active_user")
-        if not user.is_staff:
-            user.is_staff = True
-            update_fields.append("is_staff")
-        if not user.is_superuser:
-            user.is_superuser = True
-            update_fields.append("is_superuser")
-        if user.first_name != "Rahul":
-            user.first_name = "Rahul"
-            update_fields.append("first_name")
-        if user.email != PLATFORM_SUPERADMIN_EMAIL:
-            user.email = PLATFORM_SUPERADMIN_EMAIL
-            update_fields.append("email")
-        if not user.check_password(PLATFORM_SUPERADMIN_PASSWORD):
-            user.set_password(PLATFORM_SUPERADMIN_PASSWORD)
-            update_fields.append("password")
-        if update_fields:
-            user.save(update_fields=list(dict.fromkeys(update_fields)))
+        return User.objects.get(pk=user.pk)
 
-    User.objects.filter(username__iexact="superadmin").exclude(pk=user.pk).update(
-        is_active=False,
-        is_active_user=False,
-    )
-    # Fresh instance for password checks
+    update_fields = []
+    if user.role != User.Role.SUPERADMIN:
+        user.role = User.Role.SUPERADMIN
+        update_fields.append("role")
+    if user.organization_id is not None:
+        user.organization = None
+        update_fields.append("organization")
+    if not user.is_active:
+        user.is_active = True
+        update_fields.append("is_active")
+    if not user.is_active_user:
+        user.is_active_user = True
+        update_fields.append("is_active_user")
+    if not user.is_staff:
+        user.is_staff = True
+        update_fields.append("is_staff")
+    if not user.is_superuser:
+        user.is_superuser = True
+        update_fields.append("is_superuser")
+    if env_pass and not user.check_password(env_pass):
+        user.set_password(env_pass)
+        update_fields.append("password")
+    if update_fields:
+        user.save(update_fields=list(dict.fromkeys(update_fields)))
     return User.objects.get(pk=user.pk)
 
 
 class CRMTokenObtainPairSerializer(TokenObtainPairSerializer):
     """
-    Direct password check + token issue (does not rely on Django authenticate()).
-    Always repairs platform Super Admin before validating Rahul credentials.
+    Direct password check + token issue + unified user payload (single login API call).
+    Enforces active user and organization access checks across ALL roles.
     """
 
     def validate(self, attrs):
@@ -110,27 +104,45 @@ class CRMTokenObtainPairSerializer(TokenObtainPairSerializer):
                 code="user_inactive",
             )
 
-        org = getattr(user, "organization", None)
-        if user.role == User.Role.ADMIN and org is not None:
-            docs_status = getattr(org, "docs_verification_status", "verified")
-            if getattr(org, "status", None) == "pending":
-                raise AuthenticationFailed(
-                    "Company registration is awaiting Super Admin corporate document verification and approval.",
-                    code="org_pending",
-                )
-            if docs_status not in ("verified",) and getattr(org, "status", None) in ("trial", "active"):
-                raise AuthenticationFailed(
-                    "Corporate documents are not verified yet. Please wait for Super Admin review.",
-                    code="org_docs_pending",
-                )
+        if user.role != User.Role.SUPERADMIN:
+            org = getattr(user, "organization", None)
+            if org is not None:
+                if org.status == "rejected":
+                    raise AuthenticationFailed(
+                        "Company registration was rejected.",
+                        code="org_rejected",
+                    )
+                if org.status == "suspended":
+                    raise AuthenticationFailed(
+                        "Company account is suspended. Contact platform administrator.",
+                        code="org_suspended",
+                    )
+                if org.status == "pending":
+                    raise AuthenticationFailed(
+                        "Company registration is awaiting Super Admin corporate document verification and approval.",
+                        code="org_pending",
+                    )
+                if getattr(org, "docs_verification_status", "verified") != "verified":
+                    raise AuthenticationFailed(
+                        "Corporate documents are not verified yet. Please wait for Super Admin review.",
+                        code="org_docs_pending",
+                    )
+                if org.status == "trial" and org.trial_ends_at and org.trial_ends_at < timezone.now():
+                    raise AuthenticationFailed(
+                        "Company trial has expired. Please contact your administrator to renew.",
+                        code="org_trial_expired",
+                    )
 
         refresh = RefreshToken.for_user(user)
         self.user = user
+        from .permissions import build_me_payload
+
         return {
             "refresh": str(refresh),
             "access": str(refresh.access_token),
             "role": user.role,
             "username": user.username,
+            "user": build_me_payload(user),
         }
 
 
