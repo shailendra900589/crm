@@ -1,6 +1,7 @@
 "use client";
 
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
+import { IndiaSubmissionMap } from "@/components/india-submission-map";
 import { api, getProjectId, onProjectChange, type ReportFilters } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, Card, MetricCard } from "@/components/ui";
@@ -316,6 +317,8 @@ export function ReportsPage() {
               </div>
             </Card>
           )}
+
+          <IndiaSubmissionMap pins={data?.submission_pins || []} />
         </>
       )}
     </div>

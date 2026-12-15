@@ -199,6 +199,23 @@ async function requestList<T>(path: string): Promise<T[]> {
   return Array.isArray(data) ? data : data.results;
 }
 
+function appendGeoToFormData(
+  form: FormData,
+  geo?: Partial<GeoLocationPayload> & { capture_mode?: "camera" | "file"; already_stamped?: boolean },
+) {
+  if (!geo) return;
+  if (geo.capture_mode) form.append("capture_mode", geo.capture_mode);
+  if (typeof geo.latitude === "number") form.append("latitude", String(geo.latitude));
+  if (typeof geo.longitude === "number") form.append("longitude", String(geo.longitude));
+  if (typeof geo.accuracy === "number") form.append("location_accuracy", String(geo.accuracy));
+  if (geo.address) form.append("location_address", geo.address);
+  if (geo.city) form.append("location_city", geo.city);
+  if (geo.state) form.append("location_state", geo.state);
+  if (geo.source) form.append("location_source", geo.source);
+  if (geo.captured_at) form.append("captured_at", geo.captured_at);
+  if (geo.already_stamped) form.append("already_stamped", "1");
+}
+
 export const api = {
   login: async (username: string, password: string) => {
     const res = await fetch(`${API}/api/auth/login/`, {
@@ -635,11 +652,17 @@ export const api = {
       q: opts?.q,
     })}`),
   leadWorkspace: (id: number) => request<LeadWorkspace>(`/api/leads/${id}/workspace/`),
-  uploadTempFormFile: async (projectId: number, fieldId: string, file: File) => {
+  uploadTempFormFile: async (
+    projectId: number,
+    fieldId: string,
+    file: File,
+    geo?: Partial<GeoLocationPayload> & { capture_mode?: "camera" | "file"; already_stamped?: boolean },
+  ) => {
     const form = new FormData();
     form.append("project", String(projectId));
     form.append("field_id", fieldId);
     form.append("file", file);
+    appendGeoToFormData(form, geo);
     const token = getToken();
     const res = await fetch(`${API}/api/leads/upload-temp-file/`, {
       method: "POST",
@@ -651,7 +674,7 @@ export const api = {
       const detail = err.detail;
       throw new Error(Array.isArray(detail) ? detail.join(", ") : detail || "Upload failed");
     }
-    return res.json() as Promise<{ url: string; name: string; path: string; field_id: string }>;
+    return res.json() as Promise<UploadedFormFileResponse>;
   },
   pipeline: (opts?: {
     project?: string;
@@ -732,20 +755,35 @@ export const api = {
         q: opts?.q,
       })}`,
     ),
-  submitForm: (id: number, answers: Record<string, unknown>, opts?: { visit_id?: number; remarks?: string }) =>
+  submitForm: (
+    id: number,
+    answers: Record<string, unknown>,
+    opts?: { visit_id?: number; remarks?: string; location?: GeoLocationPayload | null },
+  ) =>
     request<FormSubmission & { verification_work_id?: number; verification_status?: string }>(
       `/api/leads/${id}/form_submission/`,
       {
         method: "POST",
-        body: JSON.stringify({ answers, visit_id: opts?.visit_id, remarks: opts?.remarks }),
+        body: JSON.stringify({
+          answers,
+          visit_id: opts?.visit_id,
+          remarks: opts?.remarks,
+          ...(opts?.location ? { location: opts.location } : {}),
+        }),
       },
     ),
   uploadDocuments: (id: number, form: FormData) =>
     request<LeadDocument>(`/api/leads/${id}/upload_documents/`, { method: "POST", body: form }),
-  uploadFormFile: async (leadId: number, fieldId: string, file: File) => {
+  uploadFormFile: async (
+    leadId: number,
+    fieldId: string,
+    file: File,
+    geo?: Partial<GeoLocationPayload> & { capture_mode?: "camera" | "file"; already_stamped?: boolean },
+  ) => {
     const form = new FormData();
     form.append("field_id", fieldId);
     form.append("file", file);
+    appendGeoToFormData(form, geo);
     const token = getToken();
     const res = await fetch(`${API}/api/leads/${leadId}/upload-form-file/`, {
       method: "POST",
@@ -757,7 +795,7 @@ export const api = {
       const detail = err.detail;
       throw new Error(Array.isArray(detail) ? detail.join(", ") : detail || "Upload failed");
     }
-    return res.json() as Promise<{ url: string; name: string; path: string }>;
+    return res.json() as Promise<UploadedFormFileResponse>;
   },
   verifyDocuments: (id: number, status: string) =>
     request<LeadDocument>(`/api/leads/${id}/verify_documents/`, { method: "PATCH", body: JSON.stringify({ verification_status: status }) }),
@@ -1033,6 +1071,8 @@ export type PerformanceReport = {
   bdm_stats: BdmStatRow[];
   weekly_trend: { week: string | null; leads: number; confirmed: number }[];
   top_products: { id: number; name: string; lead_count: number; confirmed_count: number; conversion: number }[];
+  submission_pins?: SubmissionMapPin[];
+  filter_summary?: FilterSummary;
 };
 export type FollowUpsHub = {
   counts: { overdue: number; due_today: number; upcoming: number };
@@ -1136,10 +1176,56 @@ export type FormField = {
   max?: number;
   file_accept?: string;
   max_file_mb?: number;
+  /** Enforce live camera capture + corner GPS stamp on mobile/web */
+  live_camera_only?: boolean;
   /** INR by default — used by currency fields */
   currency?: string;
   /** When set, field values feed dashboard money KPIs */
   metric_role?: FormMetricRole | string;
+};
+
+export type GeoLocationPayload = {
+  latitude: number;
+  longitude: number;
+  accuracy?: number | null;
+  address?: string;
+  city?: string;
+  state?: string;
+  source?: string;
+  captured_at?: string | null;
+};
+
+export type UploadedFormFileResponse = {
+  url: string;
+  name: string;
+  path: string;
+  field_id: string;
+  stamped?: boolean;
+  capture_mode?: string;
+  location?: GeoLocationPayload | null;
+};
+
+export type SubmissionMapPin = {
+  id: number;
+  lead_id: number;
+  merchant_name: string;
+  merchant_city: string;
+  project_id?: number | null;
+  project_name: string;
+  project_color: string;
+  status: string;
+  status_display: string;
+  bdm_name: string;
+  submitted_by_name: string;
+  submitted_at?: string | null;
+  latitude: number;
+  longitude: number;
+  accuracy?: number | null;
+  address: string;
+  city: string;
+  state: string;
+  source: string;
+  photo_url?: string | null;
 };
 
 export type MoneyMetric = {
@@ -1248,6 +1334,7 @@ export type FormSubmission = {
   first_submitted_by?: number | null; first_submitted_by_name?: string | null; first_submitted_at?: string | null;
   last_updated_by?: number | null; last_updated_by_name?: string | null;
   answer_preview?: FormAnswerPreview[]; answer_count?: number; submitted_at: string;
+  submission_location?: GeoLocationPayload | null;
 };
 export type LeadVisit = {
   id: number; lead: number; lead_name: string; merchant_city: string; project_name: string;
@@ -1307,6 +1394,7 @@ export type Lead = {
   first_submitted_by?: number | null; first_submitted_by_name?: string | null; first_submitted_at?: string | null;
   last_updated_by?: number | null; last_updated_by_name?: string | null;
   submission_count?: number; submission_history?: FormSubmissionHistoryItem[];
+  submission_location?: GeoLocationPayload | null;
   documents: LeadDocument[];
   created_at?: string; updated_at?: string;
 };
@@ -1339,6 +1427,7 @@ export type CreateLeadData = {
   answers?: Record<string, unknown>;
   remarks?: string;
   visit_id?: number;
+  location?: GeoLocationPayload | null;
 };
 export type DuplicateGroup = {
   merchant_id: number;
@@ -1373,6 +1462,7 @@ export type DashboardStats = {
   recent_submissions: FormSubmission[];
   revisit_leads: RevisitLead[];
   team_form_activity: FormSubmission[];
+  submission_pins?: SubmissionMapPin[];
 };
 
 export type ModuleCatalogItem = {
@@ -1501,7 +1591,8 @@ export type VerificationWork = {
   allow_edit?: boolean;
   answers?: Record<string, unknown>;
   answer_preview?: FormAnswerPreview[];
-  form_schema?: { field_id: string; label: string; type: string; required?: boolean }[];
+  form_schema?: { field_id: string; label: string; type: string; required?: boolean; live_camera_only?: boolean }[];
+  submission_location?: GeoLocationPayload | null;
   completed_at?: string | null;
   created_at: string;
   updated_at?: string;
@@ -1532,6 +1623,7 @@ export type AdminDashboardStats = {
   upcoming_team_visits: LeadVisit[];
   recent_submissions: FormSubmission[];
   pending_verifications?: VerificationWork[];
+  submission_pins?: SubmissionMapPin[];
 };
 export type FilterSummary = {
   project_id?: number | null;

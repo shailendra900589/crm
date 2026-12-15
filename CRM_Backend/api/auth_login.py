@@ -1,6 +1,9 @@
 """CRM login helpers — platform Super Admin + JWT token obtain."""
 
+from __future__ import annotations
+
 import os
+from typing import TYPE_CHECKING
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -9,6 +12,9 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+if TYPE_CHECKING:
+    from .models import User as UserModel
+
 User = get_user_model()
 
 # Canonical platform Super Admin (override password via env PLATFORM_SUPERADMIN_PASSWORD in production)
@@ -16,7 +22,7 @@ PLATFORM_SUPERADMIN_USERNAME = os.getenv("PLATFORM_SUPERADMIN_USERNAME", "Rahul"
 PLATFORM_SUPERADMIN_EMAIL = os.getenv("PLATFORM_SUPERADMIN_EMAIL", "rahul@crm.local")
 
 
-def ensure_platform_superadmin() -> User | None:
+def ensure_platform_superadmin() -> UserModel | None:
     """
     Create platform Super Admin on initial setup if no active Super Admin exists yet.
     When an existing password is already set, only update via explicit PLATFORM_SUPERADMIN_PASSWORD env.

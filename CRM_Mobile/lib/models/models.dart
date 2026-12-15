@@ -1,3 +1,16 @@
+import '../core/config/app_config.dart';
+import '../core/location/location_service.dart';
+
+String resolveCrmFileUrl(String raw) {
+  final s = raw.trim();
+  if (s.isEmpty) return '';
+  if (s.startsWith('http://') || s.startsWith('https://')) return s;
+  final base = AppConfig.apiBase.endsWith('/')
+      ? AppConfig.apiBase.substring(0, AppConfig.apiBase.length - 1)
+      : AppConfig.apiBase;
+  return s.startsWith('/') ? '$base$s' : '$base/$s';
+}
+
 class CrmUser {
   CrmUser({
     required this.id,
@@ -96,6 +109,7 @@ class FormFieldModel {
     this.max,
     this.fileAccept,
     this.maxFileMb,
+    this.liveCameraOnly = false,
     this.metricRole,
   });
 
@@ -111,6 +125,7 @@ class FormFieldModel {
   final num? max;
   final String? fileAccept;
   final num? maxFileMb;
+  final bool liveCameraOnly;
   final String? metricRole;
 
   bool get isStepBreak => type == 'step_break';
@@ -134,6 +149,7 @@ class FormFieldModel {
         max: j['max'] as num?,
         fileAccept: j['file_accept'] as String?,
         maxFileMb: j['max_file_mb'] as num?,
+        liveCameraOnly: j['live_camera_only'] as bool? ?? false,
         metricRole: j['metric_role'] as String?,
       );
 }
@@ -235,6 +251,7 @@ class LeadItem {
     this.lastUpdatedByName,
     this.submissionCount = 0,
     this.submissionHistory = const [],
+    this.submissionLocation,
   });
 
   final int id;
@@ -260,6 +277,7 @@ class LeadItem {
   final String? lastUpdatedByName;
   final int submissionCount;
   final List<FormSubmissionHistoryItem> submissionHistory;
+  final GeoPointResult? submissionLocation;
 
   static const statusOptions = <MapEntry<String, String>>[
     MapEntry('interested', 'Interested'),
@@ -297,6 +315,7 @@ class LeadItem {
                 .map((e) => FormSubmissionHistoryItem.fromJson(Map<String, dynamic>.from(e)))
                 .toList() ??
             const [],
+        submissionLocation: GeoPointResult.fromJson(j['submission_location']),
       );
 }
 

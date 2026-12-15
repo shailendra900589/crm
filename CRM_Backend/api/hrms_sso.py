@@ -7,7 +7,7 @@ import hmac
 import json
 import logging
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 from django.conf import settings
@@ -15,6 +15,9 @@ from django.contrib.auth import get_user_model
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Organization
+
+if TYPE_CHECKING:
+    from .models import User as UserModel
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -106,7 +109,7 @@ def _map_hrms_role(hrms_role: str) -> str:
     return User.Role.BDM
 
 
-def resolve_crm_user(payload: dict[str, Any], *, auto_provision: bool = True) -> User:
+def resolve_crm_user(payload: dict[str, Any], *, auto_provision: bool = True) -> UserModel:
     """Find CRM user linked to HRMS identity; optionally provision into linked org."""
     hrms_uid = str(payload.get("hrms_user_id") or "").strip()
     company_id = str(payload.get("company_id") or "").strip()
@@ -182,7 +185,7 @@ def resolve_crm_user(payload: dict[str, Any], *, auto_provision: bool = True) ->
     return user
 
 
-def issue_crm_tokens(user: User) -> dict[str, str]:
+def issue_crm_tokens(user: UserModel) -> dict[str, str]:
     refresh = RefreshToken.for_user(user)
     return {
         "access": str(refresh.access_token),

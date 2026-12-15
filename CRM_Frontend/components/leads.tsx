@@ -8,11 +8,12 @@ import { hasWizardSteps } from "@/lib/form-steps";
 import { validateVisibleAnswers } from "@/lib/form-rules";
 import { LeadActivityTimeline } from "@/components/lead-activity";
 import { api, fileUrl, getProjectId, onProjectChange, LEAD_STATUSES, type CallOutcome, type CreateLeadData, type Lead, type UpdateLeadData } from "@/lib/api";
+import { captureBrowserLocation, formatCoordPair } from "@/lib/geo";
 import { schemaForFill, valuesForSchema } from "@/lib/form-fields";
 import { LogCallForm } from "@/components/log-call";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRightLeft, Calendar, Download, Eye, FileSpreadsheet, FileText, Filter, Pencil, Phone, PhoneCall, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Calendar, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Filter, MapPin, Pencil, Phone, PhoneCall, Plus, Search, Trash2, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -965,12 +966,13 @@ function LeadDetailModal({
   });
 
   const submitForm = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!hasWizardSteps(fillSchema)) {
         const errors = validateVisibleAnswers(fillSchema, formData);
         if (errors.length) throw new Error(errors.join(", "));
       }
-      return api.submitForm(lead!.id, formData);
+      const loc = await captureBrowserLocation();
+      return api.submitForm(lead!.id, formData, { location: loc });
     },
     onSuccess: (sub) => {
       qc.invalidateQueries({ queryKey: ["lead-workspace", lead?.id] });
@@ -1148,6 +1150,30 @@ function LeadDetailModal({
               )}
               {l.brand_name ? <ProfileField label="Brand" value={l.brand_name} /> : null}
               {l.merchant_email ? <ProfileField label="Email" value={l.merchant_email} /> : null}
+              {l.submission_location && (
+                <div className="border-b border-slate-100 py-3 sm:col-span-2 dark:border-white/[0.06]">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Form Fill Location</dt>
+                  <dd className="mt-1 flex flex-wrap items-center justify-between gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <span className="inline-flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-sky-500" />
+                      {l.submission_location.address ||
+                        [l.submission_location.city, l.submission_location.state].filter(Boolean).join(", ") ||
+                        formatCoordPair(l.submission_location.latitude, l.submission_location.longitude)}
+                      <span className="text-xs font-mono text-slate-400">
+                        ({formatCoordPair(l.submission_location.latitude, l.submission_location.longitude)})
+                      </span>
+                    </span>
+                    <a
+                      href={`https://maps.google.com/?q=${l.submission_location.latitude},${l.submission_location.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline dark:text-sky-300"
+                    >
+                      Google Maps <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </dd>
+                </div>
+              )}
             </dl>
           )}
 

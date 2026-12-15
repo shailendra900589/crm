@@ -292,6 +292,14 @@ class FormSubmission(models.Model):
     )
     answers = models.JSONField(default=dict)
     submitted_at = models.DateTimeField(default=timezone.now)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, db_index=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, db_index=True)
+    location_accuracy = models.FloatField(null=True, blank=True)
+    location_address = models.CharField(max_length=300, blank=True, default="")
+    location_city = models.CharField(max_length=120, blank=True, default="")
+    location_state = models.CharField(max_length=120, blank=True, default="")
+    location_source = models.CharField(max_length=32, blank=True, default="")
+    location_captured_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [

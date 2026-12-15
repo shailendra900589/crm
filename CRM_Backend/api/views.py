@@ -282,6 +282,160 @@ def _build_filter_summary(request, user):
     }
 
 
+def _first_submission_photo_url(sub, request=None):
+    answers = getattr(sub, "answers", None) or {}
+    if not isinstance(answers, dict):
+        return None
+    schema = getattr(getattr(sub, "custom_form", None), "schema", None) or []
+    schema_types = {f.get("field_id"): f.get("type") for f in schema if isinstance(f, dict) and f.get("field_id")}
+    img_exts = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")
+    candidates = []
+    for fid, val in answers.items():
+        if not isinstance(val, str) or not val.strip():
+            continue
+        raw = val.strip()
+        lower = raw.split("?")[0].lower()
+        if any(lower.endswith(ext) for ext in img_exts):
+            candidates.append(raw)
+        elif schema_types.get(fid) == "file" and (raw.startswith("http") or raw.startswith("/media/")):
+            if any(ext in lower for ext in img_exts):
+                candidates.append(raw)
+    if not candidates:
+        return None
+    url = candidates[0]
+    if request and url.startswith("/"):
+        return request.build_absolute_uri(url)
+    return url
+
+
+def _build_submission_map_pins(sub_qs, request=None, limit: int = 250):
+    rows = list(
+        sub_qs.filter(latitude__isnull=False, longitude__isnull=False)
+        .select_related(
+            "lead",
+            "lead__merchant",
+            "lead__project",
+            "lead__bdm",
+            "submitted_by",
+            "first_submitted_by",
+            "custom_form",
+        )
+        .order_by("-submitted_at", "-id")[:limit]
+    )
+    pins = []
+    for sub in rows:
+        lead = getattr(sub, "lead", None)
+        proj = getattr(lead, "project", None) if lead else None
+        merch = getattr(lead, "merchant", None) if lead else None
+        bdm = getattr(lead, "bdm", None) if lead else None
+        submitter = getattr(sub, "submitted_by", None) or getattr(sub, "first_submitted_by", None) or bdm
+        pins.append(
+            {
+                "id": sub.id,
+                "lead_id": sub.lead_id,
+                "merchant_name": merch.name if merch else f"Lead #{sub.lead_id}",
+                "merchant_city": merch.city if merch else "",
+                "project_id": lead.project_id if lead else None,
+                "project_name": proj.name if proj else "",
+                "project_color": (proj.color or "#0284c7") if proj else "#0284c7",
+                "status": lead.status if lead else "",
+                "status_display": lead.get_status_display() if lead else "",
+                "bdm_name": (bdm.get_full_name() or bdm.username) if bdm else "",
+                "submitted_by_name": (submitter.get_full_name() or submitter.username) if submitter else "",
+                "submitted_at": timezone.localtime(sub.submitted_at).isoformat() if sub.submitted_at else None,
+                "latitude": float(sub.latitude),
+                "longitude": float(sub.longitude),
+                "accuracy": sub.location_accuracy,
+                "address": sub.location_address or "",
+                "city": sub.location_city or (merch.city if merch else ""),
+                "state": sub.location_state or "",
+                "source": sub.location_source or "gps",
+                "photo_url": _first_submission_photo_url(sub, request=request),
+            }
+        )
+    return pins
+
+
+def _process_form_file_upload(request, field_def, upload, *, lead=None, project=None):
+    """Validate upload, resolve GPS details, and auto-stamp camera images in corner."""
+    from .geo import (
+        IMAGE_EXTENSIONS,
+        extract_location_payload,
+        parse_captured_datetime,
+        resolve_location_details,
+        stamp_gps_overlay_on_image,
+    )
+
+    safe_name = os.path.basename(upload.name or "upload.bin")
+    capture_mode = (request.data.get("capture_mode") or request.POST.get("capture_mode") or "").strip().lower()
+    already_stamped = str(request.data.get("already_stamped") or request.POST.get("already_stamped") or "").strip() in (
+        "1",
+        "true",
+        "yes",
+    )
+    live_only = bool(field_def.get("live_camera_only"))
+
+    raw_loc_source = {}
+    for k in (
+        "location",
+        "latitude",
+        "lat",
+        "longitude",
+        "lng",
+        "lon",
+        "location_accuracy",
+        "accuracy",
+        "location_address",
+        "address",
+        "location_city",
+        "city",
+        "location_state",
+        "state",
+        "location_source",
+        "source",
+        "captured_at",
+    ):
+        val = request.data.get(k) if k in request.data else request.POST.get(k)
+        if val not in (None, ""):
+            raw_loc_source[k] = val
+    resolved_loc = resolve_location_details(extract_location_payload(raw_loc_source))
+
+    ext = os.path.splitext(safe_name)[1].lower()
+    ctype = (getattr(upload, "content_type", "") or "").lower()
+    is_image = ext in IMAGE_EXTENSIONS or ctype.startswith("image/")
+    should_stamp = is_image and not already_stamped and (capture_mode in ("camera", "live_camera") or live_only)
+
+    file_obj = upload
+    stamped = False
+    if should_stamp:
+        actor = request.user
+        captured_by = (actor.get_full_name() or "").strip() or actor.username
+        merchant_name = lead.merchant.name if lead and getattr(lead, "merchant_id", None) else ""
+        project_name = (
+            lead.project.name
+            if lead and getattr(lead, "project_id", None)
+            else (project.name if project else "")
+        )
+        cap_raw = request.data.get("captured_at") or request.POST.get("captured_at") or resolved_loc.get("captured_at")
+        stamped_file, jpeg_name = stamp_gps_overlay_on_image(
+            upload,
+            lat=resolved_loc.get("latitude"),
+            lng=resolved_loc.get("longitude"),
+            accuracy=resolved_loc.get("accuracy"),
+            address=resolved_loc.get("address") or "",
+            captured_by=captured_by,
+            merchant_name=merchant_name,
+            project_name=project_name,
+            captured_at=parse_captured_datetime(cap_raw),
+        )
+        if stamped_file is not None:
+            file_obj = stamped_file
+            safe_name = jpeg_name
+            stamped = True
+
+    return file_obj, safe_name, resolved_loc, stamped, (capture_mode or ("camera" if live_only else "file"))
+
+
 def _apply_lead_filters(request, qs, *, enforce_org_admin: bool = False, allow_q: bool = True):
     """Unified filter pipeline for leads, dashboards, reports, and exports."""
     qs = filter_by_project(request, qs)
@@ -799,6 +953,12 @@ class DashboardView(APIView):
         data = self._stats(leads)
         data.update(self._workdesk(request, filtered_leads=leads))
         data.update(self._filter_meta(request, leads))
+        if not data.get("submission_pins") and not _parse_int(request.query_params.get("project"), "project"):
+            win = _resolve_date_window(request)
+            pin_subs = FormSubmission.objects.filter(lead_id__in=leads.values_list("id", flat=True))
+            if win["from"] or win["to"]:
+                pin_subs = _apply_local_date_range(pin_subs, "submitted_at", win["from"], win["to"])
+            data["submission_pins"] = _build_submission_map_pins(pin_subs, request=request)
         pid = _parse_int(request.query_params.get("project"), "project")
         pids = [pid] if pid else list(
             leads.values_list("project_id", flat=True).distinct()
@@ -1017,6 +1177,7 @@ class DashboardView(APIView):
                 for l in revisit_leads
             ],
             "team_form_activity": team_activity,
+            "submission_pins": _build_submission_map_pins(sub_qs, request=request),
         }
 
     @staticmethod
@@ -1030,6 +1191,7 @@ class DashboardView(APIView):
             "recent_submissions": [],
             "revisit_leads": [],
             "team_form_activity": [],
+            "submission_pins": [],
         }
 
 
@@ -1306,6 +1468,7 @@ class AdminDashboardView(APIView):
             "upcoming_team_visits": LeadVisitSerializer(visits_qs[:12], many=True).data,
             "recent_submissions": FormSubmissionSerializer(sub_qs[:8], many=True).data,
             "pending_verifications": [],
+            "submission_pins": _build_submission_map_pins(sub_qs, request=request),
             "filter_summary": _build_filter_summary(request, request.user),
         }
         try:
@@ -1738,6 +1901,15 @@ class PerformanceReportView(APIView):
             for row in product_rows
         ]
 
+        perf_sub_qs = FormSubmission.objects.filter(lead_id__in=qs.values_list("id", flat=True))
+        submitted_by_id = _parse_int(request.query_params.get("submitted_by"), "submitted_by")
+        if submitted_by_id:
+            perf_sub_qs = perf_sub_qs.filter(
+                Q(submitted_by_id=submitted_by_id) | Q(first_submitted_by_id=submitted_by_id)
+            )
+        if win["from"] or win["to"]:
+            perf_sub_qs = _apply_local_date_range(perf_sub_qs, "submitted_at", win["from"], win["to"])
+
         return Response({
             "summary": {
                 "total_leads": total,
@@ -1750,6 +1922,7 @@ class PerformanceReportView(APIView):
             "bdm_stats": bdm_stats,
             "weekly_trend": weekly_trend,
             "top_products": top_products,
+            "submission_pins": _build_submission_map_pins(perf_sub_qs, request=request),
             "filter_summary": _build_filter_summary(request, request.user),
         })
 
@@ -2347,10 +2520,12 @@ class LeadViewSet(viewsets.ModelViewSet):
         if ext_errors:
             return Response({"detail": ext_errors}, status=status.HTTP_400_BAD_REQUEST)
 
-        safe_name = os.path.basename(upload.name)
+        file_obj, safe_name, resolved_loc, stamped, cap_mode = _process_form_file_upload(
+            request, field_def, upload, lead=lead
+        )
         path = default_storage.save(
             f"form_uploads/{lead.project_id}/{lead.id}/{field_id}/{safe_name}",
-            upload,
+            file_obj,
         )
         url = default_storage.url(path)
         if not url.startswith("http"):
@@ -2368,7 +2543,13 @@ class LeadViewSet(viewsets.ModelViewSet):
             bump_submitted_at=False,
             preserve_submitter=True,
             action=FormSubmissionHistory.Action.FILE_UPLOAD,
-            meta={"field_id": field_id},
+            meta={
+                "field_id": field_id,
+                "capture_mode": cap_mode,
+                "stamped": stamped,
+                **({"location": resolved_loc} if resolved_loc else {}),
+            },
+            location=resolved_loc or None,
         )
 
         # Mark documents pack as pending verification for Manager/TL/Admin
@@ -2398,7 +2579,15 @@ class LeadViewSet(viewsets.ModelViewSet):
         doc.verified_by = None
         doc.save()
 
-        return Response({"url": url, "name": safe_name, "path": path, "field_id": field_id})
+        return Response({
+            "url": url,
+            "name": safe_name,
+            "path": path,
+            "field_id": field_id,
+            "stamped": stamped,
+            "capture_mode": cap_mode,
+            "location": resolved_loc or None,
+        })
 
     @action(detail=False, methods=["post"], parser_classes=[MultiPartParser, FormParser], url_path="upload-temp-file")
     def upload_temp_file(self, request):
@@ -2428,15 +2617,25 @@ class LeadViewSet(viewsets.ModelViewSet):
         ext_errors = validate_single_file_field(field_def, upload.name)
         if ext_errors:
             return Response({"detail": ext_errors}, status=status.HTTP_400_BAD_REQUEST)
-        safe_name = os.path.basename(upload.name)
+        file_obj, safe_name, resolved_loc, stamped, cap_mode = _process_form_file_upload(
+            request, field_def, upload, project=form.project
+        )
         path = default_storage.save(
             f"form_uploads/pending/{project_id}/{request.user.id}/{field_id}/{safe_name}",
-            upload,
+            file_obj,
         )
         url = default_storage.url(path)
         if not url.startswith("http"):
             url = request.build_absolute_uri(url)
-        return Response({"url": url, "name": safe_name, "path": path, "field_id": field_id})
+        return Response({
+            "url": url,
+            "name": safe_name,
+            "path": path,
+            "field_id": field_id,
+            "stamped": stamped,
+            "capture_mode": cap_mode,
+            "location": resolved_loc or None,
+        })
 
     @action(detail=True, methods=["patch"])
     def verify_documents(self, request, pk=None):
@@ -2672,6 +2871,25 @@ class LeadViewSet(viewsets.ModelViewSet):
                     answers.pop(f["field_id"], None)
 
         from .form_sync import sync_lead_form_data
+        from .geo import extract_location_payload, resolve_location_details
+
+        loc = resolve_location_details(extract_location_payload(request.data))
+        if not loc:
+            # Fallback to any GPS captured during recent file upload on this lead
+            recent_file_ev = (
+                FormSubmissionHistory.objects.filter(
+                    lead=lead, action=FormSubmissionHistory.Action.FILE_UPLOAD
+                )
+                .order_by("-submitted_at", "-id")
+                .first()
+            )
+            if recent_file_ev and isinstance(recent_file_ev.meta, dict) and recent_file_ev.meta.get("location"):
+                loc = dict(recent_file_ev.meta["location"])
+                loc["source"] = loc.get("source") or "photo_gps"
+
+        if loc.get("city") and lead.merchant_id and not (lead.merchant.city or "").strip():
+            lead.merchant.city = str(loc["city"])[:100]
+            lead.merchant.save(update_fields=["city"])
 
         sub = sync_lead_form_data(
             lead,
@@ -2682,6 +2900,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             preserve_submitter=False,
             action=FormSubmissionHistory.Action.SUBMITTED,
             meta={"source": "form_submission"},
+            location=loc or None,
         )
         if not sub:
             return Response({"detail": "Could not save form submission."}, status=status.HTTP_400_BAD_REQUEST)

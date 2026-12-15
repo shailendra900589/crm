@@ -27,6 +27,7 @@ import { AnimatePresence, Reorder, useDragControls } from "framer-motion";
 import {
   AlignLeft,
   Calendar,
+  Camera,
   CheckSquare,
   ChevronDown,
   CircleDot,
@@ -271,27 +272,59 @@ function OptionsEditor({
   );
 }
 
-function FileTypeSelector({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
+function FileTypeSelector({
+  value,
+  liveCameraOnly,
+  onChange,
+  onToggleLiveCamera,
+}: {
+  value?: string;
+  liveCameraOnly?: boolean;
+  onChange: (v: string) => void;
+  onToggleLiveCamera: (enabled: boolean) => void;
+}) {
   return (
-    <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Allowed files</p>
-      <div className="flex flex-wrap gap-2">
-        {Object.values(FILE_ACCEPT_PRESETS).map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            onClick={() => onChange(preset.id)}
-            className={cn(
-              "rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition",
-              (value || "pdf") === preset.id
-                ? "border-sky-400/50 bg-sky-500/15 text-sky-300"
-                : "border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600",
-            )}
-          >
-            {preset.label}
-          </button>
-        ))}
-      </div>
+    <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
+      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-sky-500/30 bg-sky-500/[0.06] px-3 py-2.5">
+        <input
+          type="checkbox"
+          className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-sky-400 focus:ring-sky-500"
+          checked={!!liveCameraOnly}
+          onChange={(e) => onToggleLiveCamera(e.target.checked)}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
+            <Camera className="h-3.5 w-3.5" />
+            Live Camera Photo Only (with GPS corner stamp)
+          </span>
+          <span className="mt-0.5 block text-[11px] text-slate-400">
+            Mobile app opens live camera only (gallery disabled) and auto-stamps latitude, longitude, place &amp; timestamp in the corner.
+          </span>
+        </span>
+      </label>
+
+      {!liveCameraOnly && (
+        <div className="space-y-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Allowed files</p>
+          <div className="flex flex-wrap gap-2">
+            {Object.values(FILE_ACCEPT_PRESETS).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onChange(preset.id)}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition",
+                  (value || "pdf") === preset.id
+                    ? "border-sky-400/50 bg-sky-500/15 text-sky-300"
+                    : "border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600",
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -377,6 +410,7 @@ function FieldCard({
       currency: type === "currency" ? field.currency || "INR" : undefined,
       options: isOptionField(type) ? field.options || ["Option 1", "Option 2"] : undefined,
       option_rules: isOptionField(type) ? field.option_rules : undefined,
+      live_camera_only: type === "file" ? field.live_camera_only : undefined,
     });
   };
 
@@ -423,6 +457,7 @@ function FieldCard({
                 </p>
                 <p className="text-xs text-slate-500">
                   {typeLabel(field.type)}
+                  {field.type === "file" && field.live_camera_only ? " · Live Camera + GPS Stamp" : ""}
                   {field.required ? " · Required" : ""}
                   {hasRules ? " · Rules" : ""}
                   {field.metric_role ? ` · ${METRIC_ROLE_OPTIONS.find((m) => m.value === field.metric_role)?.label || field.metric_role}` : ""}
@@ -470,7 +505,18 @@ function FieldCard({
               )}
 
               {field.type === "file" && (
-                <FileTypeSelector value={field.file_accept} onChange={(file_accept) => onChange({ ...field, file_accept })} />
+                <FileTypeSelector
+                  value={field.file_accept}
+                  liveCameraOnly={field.live_camera_only}
+                  onChange={(file_accept) => onChange({ ...field, file_accept })}
+                  onToggleLiveCamera={(enabled) =>
+                    onChange({
+                      ...field,
+                      live_camera_only: enabled,
+                      ...(enabled ? { file_accept: "image" } : {}),
+                    })
+                  }
+                />
               )}
 
               {isMoneyField(field.type) && (

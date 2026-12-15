@@ -26,6 +26,12 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Trackbook CRM needs camera access to capture live KYC and site photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Trackbook CRM needs photo library access to upload supporting documents.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Trackbook CRM captures GPS coordinates to stamp live photos and pin form submissions on the coverage map.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

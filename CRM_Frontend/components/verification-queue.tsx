@@ -1,11 +1,12 @@
 "use client";
 
 import { Badge, Button, Input } from "@/components/ui";
-import { api, getProjectId, onProjectChange, type VerificationWork } from "@/lib/api";
+import { api, fileUrl, getProjectId, onProjectChange, type VerificationWork } from "@/lib/api";
+import { formatCoordPair } from "@/lib/geo";
 import { parseOptionCaptureKey } from "@/lib/form-fields";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ClipboardCheck, Play, RotateCcw, Search, UserPlus, X, XCircle } from "lucide-react";
+import { CheckCircle2, ClipboardCheck, ExternalLink, MapPin, Play, RotateCcw, Search, UserPlus, X, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
@@ -150,15 +151,18 @@ export function VerificationQueueView() {
       const rows = w.form_schema!.map((f) => {
         const raw = w.answers?.[f.field_id];
         const preview = (w.answer_preview || []).find((a) => a.field_id === f.field_id);
+        const rawStr = typeof raw === "string" ? raw : "";
+        const isFileUrl =
+          f.type === "file" || rawStr.startsWith("http://") || rawStr.startsWith("https://") || rawStr.startsWith("/media/");
         const val =
           preview?.value ??
           (raw == null || raw === "" ? "—" : typeof raw === "string" ? raw : JSON.stringify(raw));
-        return { key: f.field_id, label: f.label, value: val };
+        return { key: f.field_id, label: f.label, value: val, url: isFileUrl ? rawStr : "" };
       });
       const seen = new Set(rows.map((row) => row.key));
-      return [...rows, ...captureRows(w).filter((row) => !seen.has(row.key))];
+      return [...rows, ...captureRows(w).map((r) => ({ ...r, url: "" })).filter((row) => !seen.has(row.key))];
     }
-    return (w.answer_preview || []).map((a) => ({ key: a.field_id, label: a.label, value: a.value }));
+    return (w.answer_preview || []).map((a) => ({ key: a.field_id, label: a.label, value: a.value, url: "" }));
   };
 
   return (
@@ -429,18 +433,60 @@ export function VerificationQueueView() {
             </div>
 
             <div className="space-y-4 overflow-y-auto px-5 py-4">
+              {selected.submission_location && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs dark:border-sky-500/30 dark:bg-sky-500/10">
+                  <div className="min-w-0">
+                    <p className="inline-flex items-center gap-1 font-semibold text-sky-900 dark:text-sky-200">
+                      <MapPin className="h-3.5 w-3.5 text-sky-500" />
+                      {selected.submission_location.address ||
+                        [selected.submission_location.city, selected.submission_location.state].filter(Boolean).join(", ") ||
+                        "GPS Location Captured"}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                      {formatCoordPair(selected.submission_location.latitude, selected.submission_location.longitude)}
+                    </p>
+                  </div>
+                  <a
+                    href={`https://maps.google.com/?q=${selected.submission_location.latitude},${selected.submission_location.longitude}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-300 bg-white px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-50 dark:border-sky-500/40 dark:bg-slate-900 dark:text-sky-300"
+                  >
+                    Map <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              )}
+
               {previewRows(selected).length > 0 && (
                 <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
                   <p className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/50">
                     Submitted data
                   </p>
                   <dl className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {previewRows(selected).map((row) => (
+                    {previewRows(selected).map((row) => {
+                      const resolvedUrl = row.url ? fileUrl(row.url) || row.url : "";
+                      const isImg = !!resolvedUrl && /\.(jpg|jpeg|png|webp|gif|heic)(\?|$)/i.test(resolvedUrl);
+                      return (
                       <div key={row.key} className="grid grid-cols-[minmax(0,42%)_1fr] gap-3 px-3 py-2 text-sm">
                         <dt className="text-slate-500">{row.label}</dt>
-                        <dd className="truncate text-right font-medium text-slate-900 dark:text-slate-100">{row.value}</dd>
+                        <dd className="text-right font-medium text-slate-900 dark:text-slate-100">
+                          {isImg ? (
+                            <a href={resolvedUrl} target="_blank" rel="noreferrer" className="inline-flex flex-col items-end gap-1">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={resolvedUrl} alt={row.label} className="h-20 w-28 rounded-lg border border-slate-200 object-cover dark:border-slate-700" />
+                              <span className="text-[11px] text-blue-600 hover:underline dark:text-sky-300">Open full photo</span>
+                            </a>
+                          ) : resolvedUrl ? (
+                            <a href={resolvedUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-blue-600 hover:underline dark:text-sky-300">
+                              View uploaded file
+                            </a>
+                          ) : (
+                            <span className="block truncate">{row.value}</span>
+                          )}
+                        </dd>
                       </div>
-                    ))}
+                      );
+                    })}
                   </dl>
                 </div>
               )}

@@ -320,6 +320,41 @@ def answer_preview(answers: dict | None, schema: list | None = None, limit: int 
     return items
 
 
+def _apply_submission_location(sub: FormSubmission, location: dict | None, update_fields: list[str] | None = None):
+    if not isinstance(location, dict):
+        return
+    lat = location.get("latitude")
+    lng = location.get("longitude")
+    if lat is None or lng is None:
+        return
+    from .geo import parse_captured_datetime
+
+    sub.latitude = lat
+    sub.longitude = lng
+    sub.location_accuracy = location.get("accuracy")
+    if location.get("address"):
+        sub.location_address = str(location["address"])[:300]
+    if location.get("city"):
+        sub.location_city = str(location["city"])[:120]
+    if location.get("state"):
+        sub.location_state = str(location["state"])[:120]
+    sub.location_source = str(location.get("source") or "gps")[:32]
+    sub.location_captured_at = parse_captured_datetime(location.get("captured_at"))
+    if update_fields is not None:
+        for col in (
+            "latitude",
+            "longitude",
+            "location_accuracy",
+            "location_address",
+            "location_city",
+            "location_state",
+            "location_source",
+            "location_captured_at",
+        ):
+            if col not in update_fields:
+                update_fields.append(col)
+
+
 def sync_lead_form_data(
     lead: Lead,
     answers: dict | None = None,
@@ -332,6 +367,7 @@ def sync_lead_form_data(
     preserve_submitter: bool = False,
     action: str = FormSubmissionHistory.Action.SUBMITTED,
     meta: dict | None = None,
+    location: dict | None = None,
 ) -> FormSubmission | None:
     """
     Persist form answers end-to-end without losing who originally submitted & when:
@@ -355,9 +391,10 @@ def sync_lead_form_data(
     effective_actor = actor or getattr(lead, "bdm", None)
     now = timezone.now()
     existing = FormSubmission.objects.filter(lead=lead, custom_form=form).first()
+    prev_answers = None
 
     if existing is None:
-        sub = FormSubmission.objects.create(
+        sub = FormSubmission(
             lead=lead,
             custom_form=form,
             submitted_by=effective_actor,
@@ -367,6 +404,8 @@ def sync_lead_form_data(
             submitted_at=now,
             first_submitted_at=now,
         )
+        _apply_submission_location(sub, location)
+        sub.save()
         created = True
     else:
         created = False
@@ -390,10 +429,29 @@ def sync_lead_form_data(
             if bump_submitted_at:
                 sub.submitted_at = now
                 update_fields.append("submitted_at")
+        # Save/refresh submission GPS if supplied (preserve existing GPS when desktop/admin edits without location)
+        if location and location.get("latitude") is not None and location.get("longitude") is not None:
+            if not preserve_submitter or sub.latitude is None or sub.longitude is None:
+                _apply_submission_location(sub, location, update_fields=update_fields)
         sub.save(update_fields=update_fields)
 
+    history_meta = dict(meta or {})
+    if location and location.get("latitude") is not None and location.get("longitude") is not None:
+        history_meta.setdefault(
+            "location",
+            {
+                "latitude": float(location["latitude"]),
+                "longitude": float(location["longitude"]),
+                "accuracy": location.get("accuracy"),
+                "address": location.get("address") or "",
+                "city": location.get("city") or "",
+                "state": location.get("state") or "",
+                "source": location.get("source") or "gps",
+            },
+        )
+
     answers_changed = True if created else (merged != prev_answers)
-    if created or action == FormSubmissionHistory.Action.SUBMITTED or answers_changed:
+    if created or action == FormSubmissionHistory.Action.SUBMITTED or answers_changed or history_meta.get("location"):
         FormSubmissionHistory.objects.create(
             submission=sub,
             lead=lead,
@@ -402,7 +460,7 @@ def sync_lead_form_data(
             action=action,
             answers=merged,
             submitted_at=now,
-            meta=meta or {},
+            meta=history_meta,
         )
 
     if mark_docs_pending:

@@ -4,6 +4,8 @@ import { DashboardAction, DashboardHeading, DashboardSections } from "@/componen
 import { canAccessPage } from "@/lib/nav-catalog";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { DynamicForm, FormLabel, formInputCls, formTextareaCls } from "@/components/dynamic-form";
+import { IndiaSubmissionMap } from "@/components/india-submission-map";
+import { captureBrowserLocation } from "@/lib/geo";
 import { hasWizardSteps } from "@/lib/form-steps";
 import { validateVisibleAnswers } from "@/lib/form-rules";
 import { SearchableSelect } from "@/components/searchable-select";
@@ -327,6 +329,7 @@ export function DashboardView() {
         const errors = validateVisibleAnswers(fillSchema, formData);
         if (errors.length) throw new Error(errors.join(", "));
       }
+      const loc = await captureBrowserLocation();
       if (onboardMode === "fresh" && !freshLeadId && !selectedLead) {
         if (!projectNum) throw new Error("Select a project before Fresh Direct Onboarding");
         const resolved = resolveMerchantIdentity(fillSchema, formData, freshIdentity);
@@ -359,6 +362,7 @@ export function DashboardView() {
           force,
           answers: formData,
           remarks,
+          location: loc,
         });
         return {
           id: createdLead.id,
@@ -373,6 +377,7 @@ export function DashboardView() {
       return api.submitForm(leadId, formData, {
         visit_id: data?.upcoming_visits?.find((v) => v.lead === leadId)?.id,
         remarks,
+        location: loc,
       });
     },
     onSuccess: (sub) => {
@@ -426,14 +431,16 @@ export function DashboardView() {
   };
 
   const submitVisitModal = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!hasWizardSteps(fillSchema)) {
         const errors = validateVisibleAnswers(fillSchema, visitModalFormData);
         if (errors.length) throw new Error(errors.join(", "));
       }
+      const loc = await captureBrowserLocation();
       return api.submitForm(activeVisit!.lead, visitModalFormData, {
         visit_id: activeVisit!.id,
         remarks: visitModalRemarks,
+        location: loc,
       });
     },
     onSuccess: (sub) => {
@@ -517,6 +524,7 @@ export function DashboardView() {
         { id: "performance", label: "Performance" },
         ...(isSupervisor || isBdm ? [{ id: "analytics", label: "Analytics" }] : []),
         { id: "visit-form", label: "Visit form" },
+        { id: "india-map", label: "India map" },
         { id: "activity", label: "Activity" },
       ]} />
 
@@ -967,6 +975,10 @@ export function DashboardView() {
               </div>
             </section>
           )}
+
+          <div id="india-map" className="scroll-mt-24">
+            <IndiaSubmissionMap pins={data.submission_pins || []} />
+          </div>
         </div>
 
         {/* Right sidebar — fixed width rail */}

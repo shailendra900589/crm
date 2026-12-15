@@ -600,24 +600,36 @@ def effective_form_schema(form_or_schema, enable_collection=None):
     return [f for f in schema if f.get("metric_role") != "collection"]
 
 
+_FILE_EXT_MAP = {
+    "pdf": [".pdf"],
+    "excel": [".xls", ".xlsx"],
+    "word": [".doc", ".docx"],
+    "image": [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"],
+    "csv": [".csv"],
+    "document": [".pdf", ".doc", ".docx", ".xls", ".xlsx"],
+}
+
+
+def allowed_extensions_for_file_field(field_def):
+    if not isinstance(field_def, dict):
+        return None
+    if field_def.get("live_camera_only"):
+        return _FILE_EXT_MAP["image"]
+    accept_key = field_def.get("file_accept") or "any"
+    return _FILE_EXT_MAP.get(accept_key)
+
+
 def validate_single_file_field(field_def, filename):
     """Validate one file upload without requiring other form answers."""
-    file_ext_map = {
-        "pdf": [".pdf"],
-        "excel": [".xls", ".xlsx"],
-        "word": [".doc", ".docx"],
-        "image": [".jpg", ".jpeg", ".png", ".webp"],
-        "csv": [".csv"],
-        "document": [".pdf", ".doc", ".docx", ".xls", ".xlsx"],
-    }
     if not field_def or field_def.get("type") != "file":
         return ["Invalid file field."]
-    accept_key = field_def.get("file_accept") or "any"
-    allowed = file_ext_map.get(accept_key)
+    allowed = allowed_extensions_for_file_field(field_def)
     if allowed and filename:
         lower = str(filename).lower()
         if not any(lower.endswith(ext) for ext in allowed):
             label = field_def.get("label") or "File"
+            if field_def.get("live_camera_only"):
+                return [f"{label}: live camera photo image required (JPG/PNG/WEBP)"]
             return [f"{label}: invalid file type for this field"]
     return []
 
@@ -626,14 +638,6 @@ def validate_form_answers(schema, answers):
     import re
 
     errors = []
-    file_ext_map = {
-        "pdf": [".pdf"],
-        "excel": [".xls", ".xlsx"],
-        "word": [".doc", ".docx"],
-        "image": [".jpg", ".jpeg", ".png", ".webp"],
-        "csv": [".csv"],
-        "document": [".pdf", ".doc", ".docx", ".xls", ".xlsx"],
-    }
 
     def selected_options(field):
         fid = field.get("field_id")
@@ -730,10 +734,9 @@ def validate_form_answers(schema, answers):
                 errors.append(f"{label} must be a valid number")
 
         if ftype == "file" and isinstance(val, str) and val.strip():
-            if val.startswith("http://") or val.startswith("https://"):
+            if val.startswith("http://") or val.startswith("https://") or val.startswith("/media/"):
                 continue
-            accept_key = field.get("file_accept") or "any"
-            allowed = file_ext_map.get(accept_key)
+            allowed = allowed_extensions_for_file_field(field)
             if allowed:
                 lower = val.lower()
                 if not any(lower.endswith(ext) for ext in allowed):

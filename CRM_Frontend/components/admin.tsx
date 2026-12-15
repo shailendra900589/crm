@@ -2,6 +2,7 @@
 
 import { DashboardAction, DashboardHeading, DashboardSections } from "@/components/dashboard-layout";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
+import { IndiaSubmissionMap } from "@/components/india-submission-map";
 import { Badge, Button, Skeleton } from "@/components/ui";
 import { api, type AdminFilters, type LeadVisit } from "@/lib/api";
 import { canAccessPage } from "@/lib/nav-catalog";
@@ -167,6 +168,7 @@ export function AdminPanel() {
         { id: "org-filters", label: "Filters & exports" },
         { id: "org-performance", label: "Performance" },
         { id: "org-managers", label: "Managers" },
+        { id: "org-map", label: "India map" },
         { id: "org-activity", label: "Activity" },
       ]} />}
 
@@ -481,6 +483,10 @@ export function AdminPanel() {
                     ])}
                   />
                 )}
+              </div>
+
+              <div id="org-map" className="scroll-mt-24">
+                <IndiaSubmissionMap dark pins={stats?.submission_pins || []} />
               </div>
             </div>
 

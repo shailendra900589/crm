@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../core/location/location_service.dart';
 import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/lottie_box.dart';
@@ -33,11 +34,15 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
   String? _error;
   bool _success = false;
   int _step = 0;
+  GeoPointResult? _lastPhotoLocation;
+  final _photoLocations = <String, GeoPointResult>{};
 
   @override
   void initState() {
     super.initState();
     _leadId = widget.leadId;
+    // Warm up GPS silently so India Map pinning is ready on form submit
+    LocationService.capture();
   }
 
   @override
@@ -199,55 +204,92 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
   }
 
   Future<void> _uploadFile(FormFieldModel field) async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_rounded),
-              title: const Text('Camera'),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_rounded),
-              title: const Text('Gallery'),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-            ),
-          ],
+    ImageSource? source;
+    if (field.liveCameraOnly) {
+      // Strictly camera-only when configured in Form Builder
+      source = ImageSource.camera;
+    } else {
+      source = await showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_camera_rounded),
+                title: const Text('Live Camera Photo (with GPS stamp)'),
+                onTap: () => Navigator.pop(ctx, ImageSource.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_rounded),
+                title: const Text('Gallery'),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
     if (source == null) return;
     final picker = ImagePicker();
-    final file = await picker.pickImage(source: source, imageQuality: 85);
+    final file = await picker.pickImage(
+      source: source,
+      imageQuality: 85,
+      maxWidth: 1600,
+      maxHeight: 1600,
+    );
     if (file == null) return;
+
     setState(() {
       _error = null;
       _uploading = true;
     });
     try {
+      final isCamera = source == ImageSource.camera || field.liveCameraOnly;
+      GeoPointResult? gps;
+      if (isCamera) {
+        gps = await LocationService.capture(forceFresh: true);
+        if (gps != null) {
+          _lastPhotoLocation = gps;
+        }
+      }
       final api = ref.read(apiClientProvider);
+      final mapData = <String, dynamic>{
+        'field_id': field.fieldId,
+        'file': await MultipartFile.fromFile(file.path, filename: file.name),
+        if (isCamera) 'capture_mode': 'camera',
+        if (gps != null) 'latitude': gps.latitude,
+        if (gps != null) 'longitude': gps.longitude,
+        if (gps?.accuracy != null) 'location_accuracy': gps!.accuracy,
+        if (gps?.capturedAt != null) 'captured_at': gps!.capturedAt,
+      };
       if (_leadId != null) {
-        final form = FormData.fromMap({
-          'field_id': field.fieldId,
-          'file': await MultipartFile.fromFile(file.path, filename: file.name),
-        });
+        final form = FormData.fromMap(mapData);
         final res = await api.raw.post('/api/leads/$_leadId/upload-form-file/', data: form);
-        final url = (res.data as Map)['url'] as String?;
+        final body = res.data as Map;
+        final url = body['url'] as String?;
+        final serverLoc = GeoPointResult.fromJson(body['location']) ?? gps;
+        if (serverLoc != null) {
+          LocationService.remember(serverLoc);
+          _lastPhotoLocation = serverLoc;
+          _photoLocations[field.fieldId] = serverLoc;
+        }
         if (url != null) setState(() => _answers[field.fieldId] = url);
       } else {
         // Upload cleanly BEFORE creating the lead so abandoned forms leave zero orphan leads
         final projectId = ref.read(activeProjectProvider);
         if (projectId == null) throw Exception('Select an active project first');
-        final form = FormData.fromMap({
-          'project': projectId,
-          'field_id': field.fieldId,
-          'file': await MultipartFile.fromFile(file.path, filename: file.name),
-        });
+        mapData['project'] = projectId;
+        final form = FormData.fromMap(mapData);
         final res = await api.raw.post('/api/leads/upload-temp-file/', data: form);
-        final url = (res.data as Map)['url'] as String?;
+        final body = res.data as Map;
+        final url = body['url'] as String?;
+        final serverLoc = GeoPointResult.fromJson(body['location']) ?? gps;
+        if (serverLoc != null) {
+          LocationService.remember(serverLoc);
+          _lastPhotoLocation = serverLoc;
+          _photoLocations[field.fieldId] = serverLoc;
+        }
         if (url != null) setState(() => _answers[field.fieldId] = url);
       }
     } catch (e) {
@@ -278,11 +320,14 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
     });
     try {
       final api = ref.read(apiClientProvider);
+      // Pin form fill location on India Map by default for all submissions
+      final loc = await LocationService.capture() ?? _lastPhotoLocation;
       if (_leadId != null) {
         // Update existing lead form submission in 1 call
         await api.post('/api/leads/$_leadId/form_submission/', data: {
           'answers': _answers,
           'remarks': '',
+          if (loc != null) 'location': loc.toJson(),
         });
       } else {
         // Fresh Direct: create Lead + FormSubmission + FormSubmissionHistory + VerificationWork in 1 atomic API call!
@@ -299,6 +344,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
           'notes': 'Fresh direct onboarding (mobile)',
           'fresh_direct': true,
           'answers': _answers,
+          if (loc != null) 'location': loc.toJson(),
         };
         try {
           await api.post('/api/leads/', data: payload);
@@ -534,6 +580,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                     value: _answers[f.fieldId],
                     answers: _answers,
                     uploading: _uploading,
+                    photoLocation: _photoLocations[f.fieldId],
                     onChanged: (v) => setState(() => _setFieldValue(f, v)),
                     onCapture: (key, captured) => setState(() => _answers[key] = captured),
                     onUpload: () => _uploadFile(f),
@@ -624,6 +671,7 @@ class _FieldTile extends StatelessWidget {
     required this.value,
     required this.answers,
     required this.uploading,
+    this.photoLocation,
     required this.onChanged,
     required this.onCapture,
     required this.onUpload,
@@ -633,9 +681,19 @@ class _FieldTile extends StatelessWidget {
   final dynamic value;
   final Map<String, dynamic> answers;
   final bool uploading;
+  final GeoPointResult? photoLocation;
   final ValueChanged<dynamic> onChanged;
   final void Function(String key, String value) onCapture;
   final VoidCallback onUpload;
+
+  bool _isImagePath(String raw) {
+    final clean = raw.split('?').first.toLowerCase();
+    return clean.endsWith('.jpg') ||
+        clean.endsWith('.jpeg') ||
+        clean.endsWith('.png') ||
+        clean.endsWith('.webp') ||
+        clean.endsWith('.heic');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -652,14 +710,57 @@ class _FieldTile extends StatelessWidget {
             Text(field.helpText!, style: TextStyle(fontSize: 11, color: AppColors.ink.withValues(alpha: 0.45))),
           const SizedBox(height: 6),
           if (field.isFile)
-            OutlinedButton.icon(
-              onPressed: uploading ? null : onUpload,
-              icon: const Icon(Icons.upload_file_rounded),
-              label: Text(
-                uploading
-                    ? 'Uploading…'
-                    : (value is String && '$value'.isNotEmpty ? 'Uploaded · change' : 'Upload file'),
-              ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (field.liveCameraOnly)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.ocean.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Live Camera Only · Auto GPS + Details Stamp',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.ocean),
+                      ),
+                    ),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: uploading ? null : onUpload,
+                  icon: Icon(field.liveCameraOnly ? Icons.photo_camera_rounded : Icons.upload_file_rounded),
+                  label: Text(
+                    uploading
+                        ? 'Capturing GPS & uploading…'
+                        : (value is String && '$value'.isNotEmpty
+                            ? (field.liveCameraOnly ? 'Captured · retake photo' : 'Uploaded · change')
+                            : (field.liveCameraOnly ? 'Take Live Photo' : 'Upload file')),
+                  ),
+                ),
+                if (value is String && '$value'.isNotEmpty && _isImagePath('$value')) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.network(
+                      resolveCrmFileUrl('$value'),
+                      height: 150,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (ctx, err, st) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+                if (photoLocation != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'GPS: ${photoLocation!.latitude.toStringAsFixed(5)}, ${photoLocation!.longitude.toStringAsFixed(5)}'
+                    '${photoLocation!.address.isNotEmpty ? ' · ${photoLocation!.address}' : ''}',
+                    style: TextStyle(fontSize: 11, color: AppColors.ink.withValues(alpha: 0.6)),
+                  ),
+                ],
+              ],
             )
           else if (field.type == 'checkbox')
             SwitchListTile(

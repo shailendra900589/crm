@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
@@ -227,6 +228,39 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
                               style: TextStyle(fontSize: 11, color: AppColors.ink.withValues(alpha: 0.6)),
                             ),
                           ),
+                        if (lead.submissionLocation != null) ...[
+                          const SizedBox(height: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () async {
+                              final loc = lead.submissionLocation!;
+                              final uri = Uri.parse('https://maps.google.com/?q=${loc.latitude},${loc.longitude}');
+                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: AppColors.ocean.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.location_on_rounded, size: 16, color: AppColors.ocean),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      lead.submissionLocation!.address.isNotEmpty
+                                          ? lead.submissionLocation!.address
+                                          : '${lead.submissionLocation!.latitude.toStringAsFixed(5)}, ${lead.submissionLocation!.longitude.toStringAsFixed(5)}',
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  const Icon(Icons.open_in_new_rounded, size: 14, color: AppColors.ocean),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ],
                   ),
@@ -310,6 +344,16 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
                     child: Column(
                       children: filledAnswers.map((entry) {
                         final label = schemaLabels[entry.key] ?? entry.key.replaceAll('_', ' ');
+                        final rawVal = '${entry.value}'.trim();
+                        final lower = rawVal.split('?').first.toLowerCase();
+                        final isUrl = rawVal.startsWith('http://') || rawVal.startsWith('https://') || rawVal.startsWith('/media/');
+                        final isImg = isUrl &&
+                            (lower.endsWith('.jpg') ||
+                                lower.endsWith('.jpeg') ||
+                                lower.endsWith('.png') ||
+                                lower.endsWith('.webp') ||
+                                lower.endsWith('.heic'));
+                        final fullUrl = isUrl ? resolveCrmFileUrl(rawVal) : rawVal;
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 4),
                           child: Row(
@@ -321,7 +365,49 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
                               ),
                               Expanded(
                                 flex: 3,
-                                child: Text('${entry.value}', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                child: isImg
+                                    ? Align(
+                                        alignment: Alignment.centerRight,
+                                        child: GestureDetector(
+                                          onTap: () => showDialog<void>(
+                                            context: context,
+                                            builder: (ctx) => Dialog(
+                                              child: InteractiveViewer(
+                                                child: Image.network(fullUrl, fit: BoxFit.contain),
+                                              ),
+                                            ),
+                                          ),
+                                          child: ClipRRect(
+                                            borderRadius: BorderRadius.circular(8),
+                                            child: Image.network(
+                                              fullUrl,
+                                              height: 76,
+                                              width: 112,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (ctx, err, st) => Text(
+                                                'View photo',
+                                                textAlign: TextAlign.right,
+                                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.ocean),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : isUrl
+                                        ? Align(
+                                            alignment: Alignment.centerRight,
+                                            child: TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                padding: EdgeInsets.zero,
+                                                minimumSize: const Size(0, 28),
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => launchUrl(Uri.parse(fullUrl), mode: LaunchMode.externalApplication),
+                                              icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                                              label: const Text('Open file', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                            ),
+                                          )
+                                        : Text(rawVal, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                               ),
                             ],
                           ),

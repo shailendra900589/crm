@@ -148,6 +148,21 @@ def _filter_label_pairs(summary):
     return pairs
 
 
+def _submission_coords_text(sub):
+    if not sub or sub.latitude is None or sub.longitude is None:
+        return ""
+    return f"{float(sub.latitude):.6f}, {float(sub.longitude):.6f}"
+
+
+def _submission_place_text(sub):
+    if not sub:
+        return ""
+    if getattr(sub, "location_address", ""):
+        return sub.location_address
+    parts = [p for p in [getattr(sub, "location_city", ""), getattr(sub, "location_state", "")] if p]
+    return ", ".join(parts)
+
+
 def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
     wb = Workbook()
     ws = wb.active or wb.create_sheet("Leads")
@@ -167,6 +182,8 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
         "Submitted At (IST)",
         "First Submitted By",
         "First Submitted At (IST)",
+        "Submission GPS",
+        "Submission Location",
         "Status",
         "Follow-up Date",
         "Notes",
@@ -198,14 +215,16 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
         ws.cell(row, 11, _fmt_dt(sub.submitted_at) if sub else "")
         ws.cell(row, 12, _safe_excel_cell(first_by))
         ws.cell(row, 13, first_at)
-        ws.cell(row, 14, _safe_excel_cell(lead.get_status_display()))
-        ws.cell(row, 15, str(lead.follow_up_date) if lead.follow_up_date else "")
-        ws.cell(row, 16, _safe_excel_cell(lead.notes or ""))
-        ws.cell(row, 17, _fmt_dt(lead.created_at))
-        ws.cell(row, 18, _fmt_dt(lead.updated_at))
+        ws.cell(row, 14, _safe_excel_cell(_submission_coords_text(sub)))
+        ws.cell(row, 15, _safe_excel_cell(_submission_place_text(sub)))
+        ws.cell(row, 16, _safe_excel_cell(lead.get_status_display()))
+        ws.cell(row, 17, str(lead.follow_up_date) if lead.follow_up_date else "")
+        ws.cell(row, 18, _safe_excel_cell(lead.notes or ""))
+        ws.cell(row, 19, _fmt_dt(lead.created_at))
+        ws.cell(row, 20, _fmt_dt(lead.updated_at))
         data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
         for i, (fid, _) in enumerate(form_cols):
-            ws.cell(row, 19 + i, _safe_excel_cell(_answer_display(data.get(fid))))
+            ws.cell(row, 21 + i, _safe_excel_cell(_answer_display(data.get(fid))))
 
     _autosize(ws)
 
@@ -222,6 +241,8 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
         "First Submitted By",
         "First Submitted At (IST)",
         "Last Updated By",
+        "Submission GPS",
+        "Submission Location",
         "Status",
     ] + [label for _, label in form_cols]
     _style_header(ws2, form_headers)
@@ -257,9 +278,11 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
             _fmt_dt(sub.first_submitted_at or sub.submitted_at) if sub else _fmt_dt(lead.updated_at),
         )
         ws2.cell(r, 10, _safe_excel_cell(last_by_name))
-        ws2.cell(r, 11, _safe_excel_cell(lead.get_status_display()))
+        ws2.cell(r, 11, _safe_excel_cell(_submission_coords_text(sub)))
+        ws2.cell(r, 12, _safe_excel_cell(_submission_place_text(sub)))
+        ws2.cell(r, 13, _safe_excel_cell(lead.get_status_display()))
         for i, (fid, _) in enumerate(form_cols):
-            ws2.cell(r, 12 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
+            ws2.cell(r, 14 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
         r += 1
     _autosize(ws2)
 
@@ -392,6 +415,8 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
             "Submitted At (IST)",
             "First Submitted By",
             "First Submitted At (IST)",
+            "Submission GPS",
+            "Submission Location",
             "Product",
             "Status",
         ] + [label for _, label in form_cols]
@@ -423,10 +448,12 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
                 10,
                 _fmt_dt(sub.first_submitted_at or sub.submitted_at) if sub else _fmt_dt(lead.updated_at),
             )
-            ws.cell(r, 11, _safe_excel_cell(lead.product.name if lead.product_id else ""))
-            ws.cell(r, 12, _safe_excel_cell(lead.get_status_display()))
+            ws.cell(r, 11, _safe_excel_cell(_submission_coords_text(sub)))
+            ws.cell(r, 12, _safe_excel_cell(_submission_place_text(sub)))
+            ws.cell(r, 13, _safe_excel_cell(lead.product.name if lead.product_id else ""))
+            ws.cell(r, 14, _safe_excel_cell(lead.get_status_display()))
             for i, (fid, _) in enumerate(form_cols):
-                ws.cell(r, 13 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
+                ws.cell(r, 15 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))
             r += 1
         _autosize(ws)
 

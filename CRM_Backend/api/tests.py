@@ -625,4 +625,171 @@ class DeepAuditRegressionTests(TestCase):
         self.assertEqual(before_sub.submitted_by_id, self.bdm_a.id)
         self.assertTrue(Merchant.objects.filter(id=m1.id).exists() and Merchant.objects.filter(id=m2.id).exists())
 
+    def test_live_camera_gps_stamp_and_india_map_pins(self):
+        import io
+        from PIL import Image
+        from django.core.files.storage import default_storage
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from api.geo import stamp_gps_overlay_on_image
+        from api.models import FormSubmission
+
+        # Configure live_camera_only file field in Form Builder schema
+        self.client.force_authenticate(self.admin_a)
+        r_form = self.client.put(
+            f"/api/projects/{self.proj_a.id}/custom-form/",
+            {
+                "title": "Geo Form",
+                "is_active": True,
+                "schema": [
+                    {"field_id": "shop_name", "label": "Shop Name", "type": "text", "required": True},
+                    {
+                        "field_id": "shop_live_photo",
+                        "label": "Shop Live Photo",
+                        "type": "file",
+                        "file_accept": "image",
+                        "live_camera_only": True,
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(r_form.status_code, 200)
+
+        def make_solid_jpeg():
+            img = Image.new("RGB", (640, 480), color=(40, 110, 175))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=90)
+            return buf.getvalue()
+
+        # Non-image upload rejected when live_camera_only=True
+        self.client.force_authenticate(self.bdm_a)
+        r_bad = self.client.post(
+            "/api/leads/upload-temp-file/",
+            {
+                "project": self.proj_a.id,
+                "field_id": "shop_live_photo",
+                "file": SimpleUploadedFile("doc.pdf", b"%PDF-1.4 dummy", content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        # Valid live camera capture with GPS -> stamps bottom-left corner & saves JPEG
+        r_temp = self.client.post(
+            "/api/leads/upload-temp-file/",
+            {
+                "project": self.proj_a.id,
+                "field_id": "shop_live_photo",
+                "capture_mode": "camera",
+                "latitude": "26.846700",
+                "longitude": "80.946200",
+                "location_accuracy": "12",
+                "location_address": "Gomti Nagar, Lucknow, Uttar Pradesh 226010",
+                "location_city": "Lucknow",
+                "location_state": "Uttar Pradesh",
+                "file": SimpleUploadedFile("camera.jpg", make_solid_jpeg(), content_type="image/jpeg"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(r_temp.status_code, 200, r_temp.data)
+        self.assertTrue(r_temp.data["stamped"])
+        self.assertEqual(r_temp.data["capture_mode"], "camera")
+        self.assertEqual(r_temp.data["location"]["city"], "Lucknow")
+        self.assertTrue(default_storage.exists(r_temp.data["path"]))
+        with default_storage.open(r_temp.data["path"], "rb") as fh:
+            stamped_img = Image.open(fh)
+            stamped_img.load()
+        # Bottom-left corner pixel was altered to dark translucent card (original pixel R=40, G=110, B=175)
+        corner_px = stamped_img.getpixel((25, stamped_img.height - 25))
+        self.assertLess(corner_px[2], 120)
+
+        # Direct helper handles missing GPS gracefully too (never crashes)
+        fallback_cf, _ = stamp_gps_overlay_on_image(
+            SimpleUploadedFile("nogps.jpg", make_solid_jpeg(), content_type="image/jpeg"),
+            captured_by="BDM A",
+        )
+        self.assertIsNotNone(fallback_cf)
+
+        # Fresh Direct submission with default GPS pinning
+        r_lead = self.client.post(
+            "/api/leads/",
+            {
+                "project": self.proj_a.id,
+                "merchant_name": "Lucknow Electronics",
+                "merchant_mobile": "9555512345",
+                "fresh_direct": True,
+                "answers": {"shop_name": "Lucknow Electronics", "shop_live_photo": r_temp.data["url"]},
+                "location": {
+                    "latitude": 26.8467,
+                    "longitude": 80.9462,
+                    "accuracy": 14,
+                    "address": "Gomti Nagar, Lucknow, Uttar Pradesh",
+                    "city": "Lucknow",
+                    "state": "Uttar Pradesh",
+                    "source": "mobile_gps",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(r_lead.status_code, 201, r_lead.data)
+        lead_id = r_lead.data["id"]
+        sub = FormSubmission.objects.get(lead_id=lead_id)
+        self.assertAlmostEqual(float(sub.latitude), 26.8467, places=4)
+        self.assertAlmostEqual(float(sub.longitude), 80.9462, places=4)
+        self.assertEqual(sub.location_state, "Uttar Pradesh")
+
+        # Existing-lead upload-form-file stamps photo cleanly & does not clobber submission location
+        r_up = self.client.post(
+            f"/api/leads/{lead_id}/upload-form-file/",
+            {
+                "field_id": "shop_live_photo",
+                "capture_mode": "camera",
+                "latitude": "26.850000",
+                "longitude": "80.950000",
+                "location_address": "Hazratganj, Lucknow, Uttar Pradesh",
+                "location_city": "Lucknow",
+                "location_state": "Uttar Pradesh",
+                "file": SimpleUploadedFile("retake.jpg", make_solid_jpeg(), content_type="image/jpeg"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.data)
+        self.assertTrue(r_up.data["stamped"])
+
+        # Verify India Map pins + cleanup temp test uploads
+        saved_paths = [r_temp.data["path"], r_up.data["path"]]
+        try:
+            # Desktop Ops edit without GPS preserves original GPS coordinates cleanly
+            self.client.force_authenticate(self.ops_a)
+            sub_after_edit = self.client.get(f"/api/verification-works/?lead={lead_id}")
+            self.assertEqual(sub_after_edit.status_code, 200)
+            vw_id = sub_after_edit.data[0]["id"]
+            self.assertIsNotNone(sub_after_edit.data[0]["submission_location"])
+            self.client.patch(f"/api/verification-works/{vw_id}/answers/", {"answers": {"shop_name": "Lucknow Electronics Pvt"}}, format="json")
+            sub.refresh_from_db()
+            self.assertAlmostEqual(float(sub.latitude), 26.8467, places=4)
+
+            # India Map pins appear across Admin Dashboard, Role Dashboard & Reports (zero extra API calls)
+            self.client.force_authenticate(self.admin_a)
+            r_adm = self.client.get(f"/api/admin/dashboard/?project={self.proj_a.id}")
+            self.assertEqual(r_adm.status_code, 200)
+            pins = r_adm.data.get("submission_pins") or []
+            self.assertEqual(len(pins), 1)
+            self.assertEqual(pins[0]["lead_id"], lead_id)
+            self.assertEqual(pins[0]["state"], "Uttar Pradesh")
+            self.assertTrue(pins[0]["photo_url"])
+
+            r_rep = self.client.get(f"/api/reports/performance/?project={self.proj_a.id}")
+            self.assertEqual(r_rep.status_code, 200)
+            self.assertEqual(len(r_rep.data.get("submission_pins") or []), 1)
+
+            self.client.force_authenticate(self.mgr_a)
+            r_dash = self.client.get(f"/api/dashboard/?project={self.proj_a.id}")
+            self.assertEqual(r_dash.status_code, 200)
+            self.assertEqual(len(r_dash.data.get("submission_pins") or []), 1)
+            self.assertEqual(r_dash.data["recent_submissions"][0]["submission_location"]["city"], "Lucknow")
+        finally:
+            for p in saved_paths:
+                if p and default_storage.exists(p):
+                    default_storage.delete(p)
 

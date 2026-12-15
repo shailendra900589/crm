@@ -55,6 +55,7 @@ export const METRIC_ROLE_OPTIONS: { value: FormMetricRole | ""; label: string; h
 ];
 
 export function getFileAcceptConfig(field: FormField) {
+  if (field.live_camera_only) return FILE_ACCEPT_PRESETS.image;
   const key = (field.file_accept || "any") as FileAcceptPreset;
   return FILE_ACCEPT_PRESETS[key] || FILE_ACCEPT_PRESETS.any;
 }
@@ -239,7 +240,7 @@ export function validateFileSelection(filename: string, field: FormField): strin
     pdf: ["pdf"],
     excel: ["xls", "xlsx"],
     word: ["doc", "docx"],
-    image: ["jpg", "jpeg", "png", "webp"],
+    image: ["jpg", "jpeg", "png", "webp", "heic", "heif"],
     csv: ["csv"],
     document: ["pdf", "doc", "docx", "xls", "xlsx"],
   };

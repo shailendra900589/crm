@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "@/components/ui";
 import { SearchableSelect } from "@/components/searchable-select";
-import { api, fileUrl } from "@/lib/api";
+import { api, fileUrl, type GeoLocationPayload, type UploadedFormFileResponse } from "@/lib/api";
+import { captureBrowserLocation, formatCoordPair, rememberGeoLocation } from "@/lib/geo";
 import { cn } from "@/lib/utils";
 import type { FormField } from "@/lib/api";
 import {
@@ -18,7 +19,7 @@ import {
   hasWizardSteps,
   splitSchemaIntoSteps,
 } from "@/lib/form-steps";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, MapPin, Upload, X } from "lucide-react";
 
 export const formInputCls =
   "h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 disabled:cursor-not-allowed disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400/50 dark:disabled:bg-slate-900";
@@ -65,6 +66,12 @@ export function DynamicForm({
   submitLabel?: string;
   submitting?: boolean;
 }) {
+  useEffect(() => {
+    if (!readOnly) {
+      void captureBrowserLocation();
+    }
+  }, [readOnly]);
+
   if (!schema?.length) {
     return (
       <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center dark:border-slate-700">
@@ -483,12 +490,32 @@ function FileUploadField({
 }) {
   const config = getFileAcceptConfig(field);
   const maxMb = field.max_file_mb || 10;
+  const liveCameraOnly = !!field.live_camera_only;
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [capturedLoc, setCapturedLoc] = useState<GeoLocationPayload | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [camError, setCamError] = useState("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const fallbackInputRef = useRef<HTMLInputElement | null>(null);
+
   const displayUrl = typeof value === "string" ? fileUrl(value) : null;
   const displayName = typeof value === "string" ? (displayUrl ? value.split("/").pop()?.split("?")[0] : value) : "";
+  const isImageUrl = typeof displayUrl === "string" && /\.(jpg|jpeg|png|webp|gif|heic)(\?|$)/i.test(displayUrl);
 
-  const handleFile = async (file: File) => {
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, []);
+
+  const handleFile = async (file: File, captureMode: "camera" | "file" = "file") => {
     if (file.size > maxMb * 1024 * 1024) {
       setError(`File must be under ${maxMb}MB`);
       return;
@@ -501,20 +528,34 @@ function FileUploadField({
     setError("");
     setUploading(true);
     try {
+      const gps = captureMode === "camera" || liveCameraOnly ? await captureBrowserLocation({ forceFresh: true }) : null;
+      const cleanGeo =
+        captureMode === "camera" || liveCameraOnly
+          ? {
+              ...(gps || {}),
+              capture_mode: "camera" as const,
+            }
+          : undefined;
+
+      let result: UploadedFormFileResponse;
       if (leadId) {
-        const result = await api.uploadFormFile(leadId, field.field_id, file);
-        onChange(result.url);
+        result = await api.uploadFormFile(leadId, field.field_id, file, cleanGeo);
       } else if (projectId) {
-        const result = await api.uploadTempFormFile(projectId, field.field_id, file);
-        onChange(result.url);
+        result = await api.uploadTempFormFile(projectId, field.field_id, file, cleanGeo);
       } else if (ensureLeadId) {
         const id = await ensureLeadId();
-        const result = await api.uploadFormFile(id, field.field_id, file);
-        onChange(result.url);
+        result = await api.uploadFormFile(id, field.field_id, file, cleanGeo);
       } else {
         setError("Select project / lead before uploading");
         return;
       }
+      if (result.location) {
+        setCapturedLoc(result.location);
+        rememberGeoLocation(result.location);
+      } else if (gps) {
+        setCapturedLoc(gps);
+      }
+      onChange(result.url);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed");
     } finally {
@@ -522,33 +563,200 @@ function FileUploadField({
     }
   };
 
+  const openWebcam = async () => {
+    setError("");
+    setCamError("");
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      fallbackInputRef.current?.click();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      fallbackInputRef.current?.click();
+    }
+  };
+
+  const snapWebcamPhoto = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const w = video.videoWidth || 1280;
+    const h = video.videoHeight || 720;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, w, h);
+    stopCamera();
+    setCameraOpen(false);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!blob) {
+      setError("Could not capture camera image");
+      return;
+    }
+    const file = new File([blob], `live_photo_${Date.now()}.jpg`, { type: "image/jpeg" });
+    await handleFile(file, "camera");
+  };
+
   return (
     <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-4 py-5 text-center dark:border-slate-600 dark:bg-slate-950/50">
-      <UploadIcon />
-      <p className="mt-2 text-sm font-medium text-slate-600 dark:text-slate-300">Upload file</p>
-      <p className="mt-0.5 text-xs text-slate-400">{config.hint} · max {maxMb}MB</p>
-      {!readOnly && (
-        <Input
-          type="file"
-          accept={config.accept}
-          disabled={uploading}
-          className="mx-auto mt-3 max-w-xs text-xs"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void handleFile(file);
-          }}
-        />
+      {liveCameraOnly ? (
+        <Camera className="mx-auto h-7 w-7 text-sky-500" />
+      ) : (
+        <UploadIcon />
       )}
-      {uploading && <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-300">Uploading…</p>}
+      <p className="mt-2 text-sm font-medium text-slate-600 dark:text-slate-300">
+        {liveCameraOnly ? "Live Camera Photo (with GPS stamp)" : "Upload file"}
+      </p>
+      <p className="mt-0.5 text-xs text-slate-400">
+        {liveCameraOnly ? "Camera photo only — latitude, longitude & location stamped in corner" : `${config.hint} · max ${maxMb}MB`}
+      </p>
+
+      {!readOnly && (
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {liveCameraOnly ? (
+            <>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => void openWebcam()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                {uploading ? "Stamping & uploading…" : value ? "Retake Live Photo" : "Capture Live Photo"}
+              </button>
+              <input
+                ref={fallbackInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void handleFile(file, "camera");
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <Input
+                type="file"
+                accept={config.accept}
+                disabled={uploading}
+                className="mx-auto max-w-xs text-xs"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleFile(file, "file");
+                }}
+              />
+              {(config.id === "image" || config.id === "any") && (
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void openWebcam()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <Camera className="h-3.5 w-3.5 text-sky-500" />
+                  Live camera
+                </button>
+              )}
+              <input
+                ref={fallbackInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void handleFile(file, "camera");
+                }}
+              />
+            </>
+          )}
+        </div>
+      )}
+
+      {uploading && (
+        <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-300">
+          <Upload className="h-3 w-3 animate-pulse" /> Capturing GPS &amp; uploading…
+        </p>
+      )}
       {error && <p className="mt-2 text-xs text-rose-500">{error}</p>}
-      {displayName && !uploading && (
-        <div className="mt-3 space-y-1">
-          <p className="text-xs font-medium text-blue-600 dark:text-blue-300">{displayName}</p>
-          {displayUrl && (
-            <a href={displayUrl} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline dark:text-blue-300">
-              View uploaded file
+
+      {displayUrl && !uploading && (
+        <div className="mt-3 flex flex-col items-center gap-1.5">
+          {isImageUrl && (
+            <a href={displayUrl} target="_blank" rel="noreferrer" className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={displayUrl} alt={field.label} className="max-h-48 w-auto max-w-full object-contain" />
             </a>
           )}
+          <p className="text-xs font-medium text-blue-600 dark:text-blue-300">{displayName}</p>
+          {capturedLoc && (
+            <p className="inline-flex items-center gap-1 rounded-full bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300">
+              <MapPin className="h-3 w-3" />
+              {formatCoordPair(capturedLoc.latitude, capturedLoc.longitude)}
+              {capturedLoc.address ? ` · ${capturedLoc.address}` : ""}
+            </p>
+          )}
+          <a href={displayUrl} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline dark:text-blue-300">
+            View uploaded {isImageUrl ? "photo" : "file"}
+          </a>
+        </div>
+      )}
+
+      {cameraOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-4" onClick={() => { stopCamera(); setCameraOpen(false); }}>
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-left shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 text-slate-100">
+              <div className="flex items-center gap-2">
+                <Camera className="h-4 w-4 text-sky-400" />
+                <span className="text-sm font-bold">Live Camera Capture</span>
+              </div>
+              <button type="button" onClick={() => { stopCamera(); setCameraOpen(false); }} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="bg-black">
+              <video ref={videoRef} playsInline muted className="max-h-[60vh] w-full object-contain" />
+            </div>
+            {camError && <p className="px-4 py-2 text-xs text-rose-400">{camError}</p>}
+            <div className="flex items-center justify-between gap-2 border-t border-slate-800 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => {
+                  stopCamera();
+                  setCameraOpen(false);
+                  fallbackInputRef.current?.click();
+                }}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Use device camera app
+              </button>
+              <button
+                type="button"
+                onClick={() => void snapWebcamPhoto()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-sky-400"
+              >
+                <Camera className="h-4 w-4" />
+                Capture &amp; Stamp GPS
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

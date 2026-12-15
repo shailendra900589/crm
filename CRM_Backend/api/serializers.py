@@ -400,6 +400,24 @@ class LeadDocumentSerializer(serializers.ModelSerializer):
         return obj.verified_by.get_full_name() or obj.verified_by.username
 
 
+def serialize_submission_location(sub):
+    if not sub or sub.latitude is None or sub.longitude is None:
+        return None
+    from django.utils import timezone
+
+    cap_at = getattr(sub, "location_captured_at", None) or getattr(sub, "submitted_at", None)
+    return {
+        "latitude": float(sub.latitude),
+        "longitude": float(sub.longitude),
+        "accuracy": getattr(sub, "location_accuracy", None),
+        "address": getattr(sub, "location_address", "") or "",
+        "city": getattr(sub, "location_city", "") or "",
+        "state": getattr(sub, "location_state", "") or "",
+        "source": getattr(sub, "location_source", "") or "gps",
+        "captured_at": timezone.localtime(cap_at).isoformat() if cap_at else None,
+    }
+
+
 class FormSubmissionHistorySerializer(serializers.ModelSerializer):
     submitted_by_name = serializers.SerializerMethodField()
     action_display = serializers.CharField(source="get_action_display", read_only=True)
@@ -426,6 +444,9 @@ class FormSubmissionHistorySerializer(serializers.ModelSerializer):
         answers = obj.answers or {}
         return sum(1 for v in answers.values() if v not in (None, "", [], {}))
 
+    def get_submission_location(self, obj):
+        return serialize_submission_location(obj)
+
 
 class LeadSerializer(serializers.ModelSerializer):
     merchant_name = serializers.CharField(source="merchant.name", read_only=True)
@@ -448,6 +469,7 @@ class LeadSerializer(serializers.ModelSerializer):
     last_updated_by_name = serializers.SerializerMethodField()
     submission_count = serializers.SerializerMethodField()
     submission_history = serializers.SerializerMethodField()
+    submission_location = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
@@ -458,6 +480,7 @@ class LeadSerializer(serializers.ModelSerializer):
             "submitted_by", "submitted_by_name", "submitted_at",
             "first_submitted_by", "first_submitted_by_name", "first_submitted_at",
             "last_updated_by", "last_updated_by_name", "submission_count", "submission_history",
+            "submission_location",
             "documents", "created_at", "updated_at",
         ]
 
@@ -545,6 +568,9 @@ class LeadSerializer(serializers.ModelSerializer):
             return FormSubmissionHistorySerializer(events, many=True).data
         return []
 
+    def get_submission_location(self, obj):
+        return serialize_submission_location(self._latest_sub(obj))
+
 
 class LeadWriteSerializer(serializers.ModelSerializer):
     class Meta:
@@ -575,6 +601,14 @@ class LeadCreateSerializer(serializers.Serializer):
     custom_data = serializers.DictField(required=False, default=None, allow_null=True, write_only=True)
     remarks = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
     visit_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
+    location = serializers.DictField(required=False, default=None, allow_null=True, write_only=True)
+    latitude = serializers.FloatField(required=False, allow_null=True, write_only=True)
+    longitude = serializers.FloatField(required=False, allow_null=True, write_only=True)
+    location_accuracy = serializers.FloatField(required=False, allow_null=True, write_only=True)
+    location_address = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    location_city = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    location_state = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    location_source = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
 
     def validate_project(self, project):
         from .permissions import user_can_access_project
@@ -632,6 +666,16 @@ class LeadCreateSerializer(serializers.Serializer):
         answers = raw_answers if raw_answers is not None else raw_custom
         remarks = (validated_data.pop("remarks", "") or "").strip()
         visit_id = validated_data.pop("visit_id", None)
+        loc_payload = {
+            "location": validated_data.pop("location", None),
+            "latitude": validated_data.pop("latitude", None),
+            "longitude": validated_data.pop("longitude", None),
+            "location_accuracy": validated_data.pop("location_accuracy", None),
+            "location_address": validated_data.pop("location_address", ""),
+            "location_city": validated_data.pop("location_city", ""),
+            "location_state": validated_data.pop("location_state", ""),
+            "location_source": validated_data.pop("location_source", ""),
+        }
         city_val = (validated_data.pop("city", "") or validated_data.pop("merchant_city", "") or "").strip()
 
         user = self.context["request"].user
@@ -691,6 +735,12 @@ class LeadCreateSerializer(serializers.Serializer):
                             if f.get("metric_role") == "collection" and f.get("field_id"):
                                 answers.pop(f["field_id"], None)
                     from .form_sync import sync_lead_form_data
+                    from .geo import extract_location_payload, resolve_location_details
+
+                    loc = resolve_location_details(extract_location_payload(loc_payload))
+                    if not city_val and loc.get("city") and not merchant.city:
+                        merchant.city = loc["city"][:100]
+                        merchant.save(update_fields=["city"])
 
                     sync_lead_form_data(
                         lead,
@@ -699,6 +749,7 @@ class LeadCreateSerializer(serializers.Serializer):
                         form=form,
                         action=FormSubmissionHistory.Action.SUBMITTED,
                         meta={"source": "lead_create"},
+                        location=loc or None,
                     )
                     if visit_id:
                         from django.utils import timezone as dj_tz
@@ -886,6 +937,7 @@ class FormSubmissionSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="custom_form.project.name", read_only=True)
     answer_preview = serializers.SerializerMethodField()
     answer_count = serializers.SerializerMethodField()
+    submission_location = serializers.SerializerMethodField()
 
     class Meta:
         model = FormSubmission
@@ -894,7 +946,7 @@ class FormSubmissionSerializer(serializers.ModelSerializer):
             "submitted_by", "submitted_by_name", "submitted_at",
             "first_submitted_by", "first_submitted_by_name", "first_submitted_at",
             "last_updated_by", "last_updated_by_name",
-            "answers", "answer_preview", "answer_count",
+            "answers", "answer_preview", "answer_count", "submission_location",
         ]
         read_only_fields = ["submitted_by", "submitted_at", "first_submitted_by", "first_submitted_at", "last_updated_by"]
 
@@ -938,6 +990,9 @@ class FormSubmissionSerializer(serializers.ModelSerializer):
     def get_answer_count(self, obj):
         answers = obj.answers or {}
         return sum(1 for v in answers.values() if v not in (None, "", [], {}))
+
+    def get_submission_location(self, obj):
+        return serialize_submission_location(obj)
 
 
 class LeadVisitSerializer(serializers.ModelSerializer):
@@ -1274,6 +1329,7 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
     answers = serializers.SerializerMethodField()
     answer_preview = serializers.SerializerMethodField()
     form_schema = serializers.SerializerMethodField()
+    submission_location = serializers.SerializerMethodField()
 
     class Meta:
         model = VerificationWork
@@ -1308,6 +1364,7 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
             "answers",
             "answer_preview",
             "form_schema",
+            "submission_location",
             "completed_at",
             "created_at",
             "updated_at",
@@ -1343,6 +1400,7 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
                     "label": f.get("label") or f.get("field_id"),
                     "type": f.get("type") or "text",
                     "required": bool(f.get("required")),
+                    "live_camera_only": bool(f.get("live_camera_only")),
                 }
             )
         return out
@@ -1403,6 +1461,9 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
             return None
         u = getattr(submission, "last_updated_by", None) or getattr(submission, "submitted_by", None)
         return self._user_label(u)
+
+    def get_submission_location(self, obj):
+        return serialize_submission_location(self._submission_obj(obj))
 
     def get_assigned_to_name(self, obj):
         if not obj.assigned_to_id:
