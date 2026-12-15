@@ -1,11 +1,13 @@
 # Multi-stage production image for Next.js (standalone)
 FROM node:20-alpine AS deps
 WORKDIR /app
+ENV NODE_OPTIONS="--dns-result-order=ipv4first"
 COPY package.json package-lock.json* ./
 RUN npm ci
 
 FROM node:20-alpine AS builder
 WORKDIR /app
+ENV NODE_OPTIONS="--dns-result-order=ipv4first"
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN mkdir -p public

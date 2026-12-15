@@ -3,13 +3,23 @@
 import { BrandLogo } from "@/components/brand-logo";
 import { cn } from "@/lib/utils";
 import { Menu, X } from "lucide-react";
-import { DM_Sans, Syne } from "next/font/google";
+import localFont from "next/font/local";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 
-const syne = Syne({ subsets: ["latin"], variable: "--font-syne", weight: ["600", "700", "800"] });
-const dm = DM_Sans({ subsets: ["latin"], variable: "--font-dm", weight: ["400", "500", "600", "700"] });
+const syne = localFont({
+  src: "../app/fonts/Syne-latin.woff2",
+  variable: "--font-syne",
+  weight: "600 800",
+  display: "swap",
+});
+const dm = localFont({
+  src: "../app/fonts/DMSans-latin.woff2",
+  variable: "--font-dm",
+  weight: "400 700",
+  display: "swap",
+});
 
 const NAV = [
   { href: "/#product", label: "Product" },
