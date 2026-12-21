@@ -1,8 +1,11 @@
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from tempfile import TemporaryDirectory
+import json
 from rest_framework.test import APIClient
 
-from api.models import Lead, Project
+from api.models import CustomForm, FormSubmission, Lead, Merchant, Organization, Project
 
 User = get_user_model()
 
@@ -793,3 +796,77 @@ class DeepAuditRegressionTests(TestCase):
                 if p and default_storage.exists(p):
                     default_storage.delete(p)
 
+class OnboardingSubmissionTests(TestCase):
+    def setUp(self):
+        organization = Organization.objects.create(
+            name="Test organization", slug="onboarding-org", email="test@example.test"
+        )
+        self.user = User.objects.create_user(
+            username="onboarding-user", role=User.Role.BDM, organization=organization
+        )
+        self.project = Project.objects.create(
+            name="Onboarding", slug="onboarding-project", organization=organization,
+        )
+        self.user.assigned_projects.add(self.project)
+        self.form = CustomForm.objects.create(
+            project=self.project, title="Merchant form", is_active=True,
+            schema=[
+                {"field_id": "legacy_name", "label": "Merchant Name", "type": "text", "required": True},
+                {"field_id": "legacy_phone", "label": "Merchant Mobile Number", "type": "phone", "required": True},
+                {"field_id": "photo", "label": "Store photo", "type": "file", "file_accept": "image", "required": True},
+            ],
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.url = "/api/leads/submit-onboarding/"
+
+    def submit(self, mobile="+91 98765 43210", **fields):
+        answers = {"legacy_name": "Demo Store", "legacy_phone": mobile}
+        return self.client.post(
+            self.url, {"project": self.project.id, "answers": json.dumps(answers), **fields},
+            format="multipart",
+        )
+
+    def test_required_file_failure_leaves_no_partial_lead(self):
+        response = self.submit()
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Lead.objects.exists())
+        self.assertFalse(Merchant.objects.exists())
+
+    def test_save_with_file_and_reject_normalized_duplicate(self):
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            response = self.submit(photo=SimpleUploadedFile("store.jpg", b"fixture"))
+            self.assertEqual(response.status_code, 201, response.data)
+            lead = Lead.objects.get(pk=response.data["lead_id"])
+            self.assertEqual(lead.merchant.name, "Demo Store")
+            self.assertEqual(lead.merchant.mobile, "9876543210")
+            submission = FormSubmission.objects.get(lead=lead)
+            self.assertIn("store.jpg", submission.answers["photo"])
+
+            retry = self.submit(mobile="98765-43210")
+            self.assertEqual(retry.status_code, 409, retry.data)
+            self.assertTrue(retry.data["duplicate"])
+            self.assertEqual(Lead.objects.count(), 1)
+            self.assertEqual(FormSubmission.objects.count(), 1)
+
+    def test_unassigned_project_rejected(self):
+        self.user.assigned_projects.clear()
+        response = self.submit()
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertFalse(Lead.objects.exists())
+
+    def test_staged_photo_json_submission(self):
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            upload = self.client.post("/api/leads/upload-temp-file/", {
+                "project": self.project.pk, "field_id": "photo",
+                "file": SimpleUploadedFile("store.jpg", b"fixture"),
+            }, format="multipart")
+            self.assertEqual(upload.status_code, 200, upload.data)
+            answers = {"legacy_name": "Store", "legacy_phone": "9876543210", "photo": "/media/other/store.jpg"}
+            payload = {"project": self.project.pk, "answers": answers}
+            self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
+            self.assertFalse(Lead.objects.exists())
+            answers["photo"] = upload.data["url"]
+            response = self.client.post(self.url, payload, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+            self.assertEqual(FormSubmission.objects.get().answers["photo"], answers["photo"])

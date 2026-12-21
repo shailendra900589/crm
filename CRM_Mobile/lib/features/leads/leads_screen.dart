@@ -126,8 +126,8 @@ class _LeadsScreenState extends ConsumerState<LeadsScreen> {
     final user = ref.watch(authProvider).user;
     final title = user?.isLeader == true ? 'Team Leads' : 'My Leads';
     final activeId = ref.watch(activeProjectProvider);
-    final freshDirect = (ref.watch(projectsProvider).valueOrNull ?? const [])
-        .any((p) => p.id == activeId && p.freshDirectEnabled);
+    final hasProject = (ref.watch(projectsProvider).valueOrNull ?? const [])
+        .any((p) => p.id == activeId);
 
     return Scaffold(
       appBar: AppBar(
@@ -139,13 +139,13 @@ class _LeadsScreenState extends ConsumerState<LeadsScreen> {
           ),
         ],
       ),
-      floatingActionButton: freshDirect
+      floatingActionButton: hasProject
           ? FloatingActionButton.extended(
               backgroundColor: AppColors.coral,
               foregroundColor: Colors.white,
               onPressed: () => context.go('/form'),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('Fresh Direct'),
+              label: const Text('New lead'),
             )
           : null,
       body: Column(

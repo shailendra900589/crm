@@ -1,5 +1,8 @@
 from datetime import date, datetime, time, timedelta
+import json
 import os
+import re
+from urllib.parse import unquote, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.core.files.storage import default_storage
@@ -12,7 +15,7 @@ from django.utils.text import slugify
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -2142,11 +2145,15 @@ class LeadViewSet(viewsets.ModelViewSet):
         exclude = request.query_params.get("exclude_lead")
         if not mobile or not project_id:
             return Response({"detail": "mobile and project are required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            project_id = int(project_id)
+            exclude_id = int(exclude) if exclude else None
+        except (TypeError, ValueError):
+            raise ValidationError({"detail": "Project and excluded lead must be valid IDs."})
+        if not user_can_access_project(request.user, project_id):
+            raise PermissionDenied("You do not have access to this project.")
         matches = find_duplicate_leads(
-            request.user,
-            int(project_id),
-            mobile,
-            exclude_lead_id=int(exclude) if exclude else None,
+            request.user, project_id, mobile, exclude_lead_id=exclude_id,
         )
         return Response({
             "duplicate": len(matches) > 0,
@@ -2203,11 +2210,13 @@ class LeadViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         return Response(LeadSerializer(instance, context={"request": request, "include_history": True}).data)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         serializer = LeadCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        if not _truthy(request.data.get("force")):
-            project = serializer.validated_data["project"]
+        project = serializer.validated_data["project"]
+        Project.objects.select_for_update().get(pk=project.pk)
+        if not serializer.validated_data["force"]:
             mobile = serializer.validated_data["merchant_mobile"]
             matches = find_duplicate_leads(request.user, project.id, mobile)
             if matches:
@@ -2847,7 +2856,143 @@ class LeadViewSet(viewsets.ModelViewSet):
             "verification_work": VerificationWorkSerializer(vw).data if vw else None,
         })
 
+    @action(
+        detail=False, methods=["post"], url_path="submit-onboarding",
+        parser_classes=[JSONParser, MultiPartParser],
+    )
+    def submit_onboarding(self, request):
+        """Create and submit a new lead from its published Form Builder schema."""
+        try:
+            project_id = int(str(request.data.get("project", "")))
+        except (TypeError, ValueError):
+            raise ValidationError({"detail": "Select a valid project."})
+        if not user_can_access_project(request.user, project_id):
+            raise PermissionDenied("You do not have access to this project.")
+
+        answers = request.data.get("answers")
+        if isinstance(answers, str):
+            try:
+                answers = json.loads(answers)
+            except ValueError:
+                raise ValidationError({"detail": "Invalid form answers."})
+        if not isinstance(answers, dict):
+            raise ValidationError({"detail": "Form answers must be an object."})
+        answers = dict(answers)
+
+        saved_files = []
+        try:
+            with transaction.atomic():
+                # Serialize onboarding for this project, including concurrent retries.
+                project = Project.objects.select_for_update().filter(pk=project_id).first()
+                if project is None:
+                    raise ValidationError({"detail": "Select a valid project."})
+                form = CustomForm.objects.filter(project=project, is_active=True).first()
+                if not form:
+                    raise ValidationError({"detail": "No active form for this project."})
+                schema = effective_form_schema(form)
+                fields = {field.get("field_id"): field for field in schema}
+
+                def answer(*aliases):
+                    for alias in aliases:
+                        for field_id, field in fields.items():
+                            label = re.sub(r"[^a-z0-9]+", " ", str(field.get("label", "")).lower()).strip()
+                            value = answers.get(field_id)
+                            if label == alias and isinstance(value, (str, int)) and not isinstance(value, bool):
+                                if str(value).strip():
+                                    return str(value).strip()
+                    return ""
+
+                from .utils import normalize_mobile
+
+                mobile = normalize_mobile(answer(
+                    "merchant mobile number", "merchant mobile", "merchant phone number",
+                    "merchant phone", "mobile number", "mobile", "phone number", "phone",
+                    "contact number", "contact mobile number",
+                ))
+                name = answer("merchant name", "owner name", "merchant store name", "store name", "shop name", "business name")
+                if not name or len(mobile) != 10:
+                    raise ValidationError({"detail": "Enter a merchant name and valid mobile number in the published form. Ask your admin to check the field labels if they are missing."})
+
+                # Check all leads in the authorized project without exposing other users' leads.
+                numbers = Lead.objects.filter(project=project).values_list("merchant__mobile", flat=True).distinct()
+                if any(normalize_mobile(number) == mobile for number in numbers.iterator()):
+                    return Response(
+                        {"detail": "Duplicate lead: this mobile number already exists in this project.", "duplicate": True},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                for field_id, field in fields.items():
+                    if field.get("type") != "file":
+                        continue
+                    staged = answers.pop(field_id, None)
+                    if not staged or field_id in request.FILES:
+                        continue
+                    prefix = f"form_uploads/pending/{project_id}/{request.user.id}/{field_id}/"
+                    invalid = ValidationError({"detail": f"Upload {field.get('label') or field_id} again."})
+                    if not isinstance(staged, str):
+                        raise invalid
+                    try:
+                        path = unquote(urlsplit(staged).path)
+                    except ValueError:
+                        raise invalid
+                    filename = path.removeprefix(unquote(urlsplit(default_storage.url(prefix)).path))
+                    if not filename or filename in (".", "..") or any(c in filename for c in ("/", "\\", "\x00")):
+                        raise invalid
+                    key = prefix + filename
+                    if validate_single_file_field(field, filename) or not default_storage.exists(key):
+                        raise invalid
+                    answers[field_id] = request.build_absolute_uri(default_storage.url(key))
+
+                for field_id, upload in request.FILES.items():
+                    field = fields.get(field_id)
+                    errors = validate_single_file_field(field, upload.name)
+                    if errors:
+                        raise ValidationError({"detail": errors})
+                    max_mb = float(field.get("max_file_mb") or 10)
+                    if upload.size > max_mb * 1024 * 1024:
+                        raise ValidationError({"detail": f"{field.get('label') or field_id}: file must be under {max_mb:g} MB."})
+                    answers[field_id] = upload.name
+                errors = validate_form_answers(schema, answers)
+                if errors:
+                    raise ValidationError({"detail": errors})
+
+                serializer = LeadCreateSerializer(
+                    data={
+                        "project": project_id,
+                        "merchant_name": name,
+                        "merchant_mobile": mobile,
+                        "city": answer("merchant city", "city", "district name", "district"),
+                        "notes": request.data.get("remarks") or "",
+                    },
+                    context={"request": request},
+                )
+                serializer.is_valid(raise_exception=True)
+                lead = serializer.save()
+
+                for field_id, upload in request.FILES.items():
+                    processed, filename, *_ = _process_form_file_upload(
+                        request, fields[field_id], upload, project=project
+                    )
+                    path = default_storage.save(
+                        f"form_uploads/{project_id}/{lead.id}/{slugify(field_id) or 'file'}/{filename}",
+                        processed,
+                    )
+                    saved_files.append(path)
+                    answers[field_id] = request.build_absolute_uri(default_storage.url(path))
+
+                response = self._save_form_submission(request, lead, form, answers, visit_id=None)
+                if response.status_code >= 400:
+                    raise ValidationError(response.data)
+                response.data["lead_id"] = lead.id
+                response.status_code = status.HTTP_201_CREATED
+                return response
+        except Exception:
+            for path in saved_files:
+                default_storage.delete(path)
+            raise
+
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def form_submission(self, request, pk=None):
         lead = self.get_object()
         form = getattr(lead.project, "custom_form", None)
@@ -2858,12 +3003,15 @@ class LeadViewSet(viewsets.ModelViewSet):
                 {"detail": "No active custom form for this project. Ask admin to publish the form."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        answers = dict(request.data.get("answers", {}) or {})
-        schema = effective_form_schema(form)
-        errors = validate_form_answers(schema, answers)
+        answers = request.data.get("answers", {})
+        if not isinstance(answers, dict):
+            raise ValidationError({"detail": "Form answers must be an object."})
+        errors = validate_form_answers(effective_form_schema(form), answers)
         if errors:
             return Response({"detail": errors}, status=status.HTTP_400_BAD_REQUEST)
+        return self._save_form_submission(request, lead, form, dict(answers), visit_id=request.data.get("visit_id"))
 
+    def _save_form_submission(self, request, lead, form, answers, *, visit_id):
         # Drop collection answers if collection is disabled
         if not form.enable_collection:
             for f in form.schema or []:
@@ -2934,7 +3082,6 @@ class LeadViewSet(viewsets.ModelViewSet):
                 link=f"/verification?work={work.id}",
             )
 
-        visit_id = request.data.get("visit_id")
         visit = None
         if visit_id:
             visit = LeadVisit.objects.filter(id=visit_id, lead=lead).first()

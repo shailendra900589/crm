@@ -8,9 +8,8 @@ import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/lottie_box.dart';
 import '../../models/models.dart';
-import '../../providers/field_provider.dart';
 import '../../providers/form_provider.dart';
-import '../../providers/project_provider.dart';
+import '../../providers/field_provider.dart';
 
 class DynamicFormScreen extends ConsumerStatefulWidget {
   const DynamicFormScreen({super.key, this.leadId});
@@ -23,12 +22,8 @@ class DynamicFormScreen extends ConsumerStatefulWidget {
 
 class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
   final _answers = <String, dynamic>{};
-  final _freshName = TextEditingController();
-  final _freshMobile = TextEditingController();
-  final _freshCity = TextEditingController();
   int? _leadId;
   int? _prefilledLeadId;
-  int? _productId;
   bool _submitting = false;
   bool _uploading = false;
   String? _error;
@@ -58,14 +53,6 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
         _error = null;
       });
     }
-  }
-
-  @override
-  void dispose() {
-    _freshName.dispose();
-    _freshMobile.dispose();
-    _freshCity.dispose();
-    super.dispose();
   }
 
   List<List<FormFieldModel>> _steps(List<FormFieldModel> schema) {
@@ -99,13 +86,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
     }
   }
 
-  String? _validateStep(List<FormFieldModel> fields, {required bool isIdentityStep, required bool freshDirect}) {
-    if (isIdentityStep && _leadId == null && freshDirect) {
-      final name = _freshName.text.trim();
-      final mobDigits = _freshMobile.text.replaceAll(RegExp(r'\D'), '');
-      if (name.isEmpty) return 'Merchant name is required';
-      if (mobDigits.length < 10) return 'Enter a valid 10-digit mobile number';
-    }
+  String? _validateStep(List<FormFieldModel> fields) {
     for (final f in fields) {
       final raw = _answers[f.fieldId];
       final empty = raw == null ||
@@ -159,7 +140,9 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
     for (final f in schema) {
       if (!f.isChoice) continue;
       final val = _answers[f.fieldId];
-      final selected = val is List ? val.cast<String>() : [if (val != null) '$val'];
+      final selected = val is List
+          ? val.cast<String>()
+          : [if (val != null) '$val'];
       for (final rule in f.optionRules) {
         final opt = '${rule['option']}';
         if (selected.contains(opt)) {
@@ -185,7 +168,8 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
     }
     return {
       for (final f in schema)
-        if (!conditional.contains(f.fieldId) || revealed.contains(f.fieldId)) f.fieldId,
+        if (!conditional.contains(f.fieldId) || revealed.contains(f.fieldId))
+          f.fieldId,
     };
   }
 
@@ -203,48 +187,49 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
     return false;
   }
 
-  Future<void> _uploadFile(FormFieldModel field) async {
-    ImageSource? source;
-    if (field.liveCameraOnly) {
-      // Strictly camera-only when configured in Form Builder
-      source = ImageSource.camera;
-    } else {
-      source = await showModalBottomSheet<ImageSource>(
-        context: context,
-        builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_camera_rounded),
-                title: const Text('Live Camera Photo (with GPS stamp)'),
-                onTap: () => Navigator.pop(ctx, ImageSource.camera),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library_rounded),
-                title: const Text('Gallery'),
-                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    if (source == null) return;
-    final picker = ImagePicker();
-    final file = await picker.pickImage(
-      source: source,
-      imageQuality: 85,
-      maxWidth: 1600,
-      maxHeight: 1600,
-    );
-    if (file == null) return;
-
+  Future<void> _uploadFile(FormFieldModel field, int projectId) async {
+    if (_uploading || _submitting) return;
     setState(() {
       _error = null;
       _uploading = true;
     });
     try {
+      ImageSource? source;
+      if (field.liveCameraOnly) {
+        // Strictly camera-only when configured in Form Builder
+        source = ImageSource.camera;
+      } else {
+        source = await showModalBottomSheet<ImageSource>(
+          context: context,
+          builder: (ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.photo_camera_rounded),
+                  title: const Text('Live Camera Photo (with GPS stamp)'),
+                  onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_library_rounded),
+                  title: const Text('Gallery'),
+                  onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      if (!mounted || source == null) return;
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (!mounted || file == null) return;
+
       final isCamera = source == ImageSource.camera || field.liveCameraOnly;
       GeoPointResult? gps;
       if (isCamera) {
@@ -253,6 +238,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
           _lastPhotoLocation = gps;
         }
       }
+      if (!mounted) return;
       final api = ref.read(apiClientProvider);
       final mapData = <String, dynamic>{
         'field_id': field.fieldId,
@@ -274,11 +260,9 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
           _lastPhotoLocation = serverLoc;
           _photoLocations[field.fieldId] = serverLoc;
         }
-        if (url != null) setState(() => _answers[field.fieldId] = url);
+        if (mounted && url != null) setState(() => _answers[field.fieldId] = url);
       } else {
         // Upload cleanly BEFORE creating the lead so abandoned forms leave zero orphan leads
-        final projectId = ref.read(activeProjectProvider);
-        if (projectId == null) throw Exception('Select an active project first');
         mapData['project'] = projectId;
         final form = FormData.fromMap(mapData);
         final res = await api.raw.post('/api/leads/upload-temp-file/', data: form);
@@ -290,82 +274,39 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
           _lastPhotoLocation = serverLoc;
           _photoLocations[field.fieldId] = serverLoc;
         }
-        if (url != null) setState(() => _answers[field.fieldId] = url);
+        if (mounted && url != null) setState(() => _answers[field.fieldId] = url);
       }
     } catch (e) {
-      setState(() => _error = ref.read(apiClientProvider).errorMessage(e));
+      if (mounted) setState(() => _error = apiError(e));
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
-  Future<bool?> _confirmDuplicate(int count) {
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Possible duplicate'),
-        content: Text('Mobile already has $count lead(s) in this project. Create another anyway?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Continue')),
-        ],
-      ),
-    );
-  }
 
   Future<void> _submit(CustomFormModel form) async {
+    if (_submitting) return;
     setState(() {
       _submitting = true;
       _error = null;
     });
     try {
       final api = ref.read(apiClientProvider);
-      // Pin form fill location on India Map by default for all submissions
       final loc = await LocationService.capture() ?? _lastPhotoLocation;
-      if (_leadId != null) {
-        // Update existing lead form submission in 1 call
-        await api.post('/api/leads/$_leadId/form_submission/', data: {
-          'answers': _answers,
-          'remarks': '',
-          if (loc != null) 'location': loc.toJson(),
-        });
+      final payload = {
+        'answers': _answers,
+        'remarks': '',
+        if (loc != null) 'location': loc.toJson(),
+      };
+      if (_leadId case final leadId?) {
+        await api.post('/api/leads/$leadId/form_submission/', data: payload);
       } else {
-        // Fresh Direct: create Lead + FormSubmission + FormSubmissionHistory + VerificationWork in 1 atomic API call!
-        if (!_freshDirectOn()) {
-          throw Exception('Fresh Direct is off for this project. Open an existing lead to fill the form.');
-        }
-        final projectId = ref.read(activeProjectProvider) ?? form.project;
-        final payload = <String, dynamic>{
-          'project': projectId,
-          'merchant_name': _freshName.text.trim(),
-          'merchant_mobile': _freshMobile.text.trim(),
-          if (_freshCity.text.trim().isNotEmpty) 'city': _freshCity.text.trim(),
-          if (_productId != null) 'product': _productId,
-          'notes': 'Fresh direct onboarding (mobile)',
-          'fresh_direct': true,
-          'answers': _answers,
-          if (loc != null) 'location': loc.toJson(),
-        };
-        try {
-          await api.post('/api/leads/', data: payload);
-        } on DioException catch (e) {
-          if (e.response?.statusCode == 409 && e.response?.data is Map) {
-            final leadsList = (e.response?.data as Map)['leads'] as List?;
-            final count = leadsList?.length ?? 1;
-            if (!mounted) return;
-            final proceed = await _confirmDuplicate(count);
-            if (proceed != true) {
-              setState(() => _error = 'Duplicate cancelled');
-              return;
-            }
-            payload['force'] = true;
-            await api.post('/api/leads/', data: payload);
-          } else {
-            rethrow;
-          }
-        }
+        await api.post('/api/leads/submit-onboarding/', data: {
+          ...payload,
+          'project': form.project,
+        });
       }
-
+      if (!mounted) return;
       setState(() => _success = true);
       if (_leadId != null) {
         ref.invalidate(leadWorkspaceProvider(_leadId!));
@@ -375,25 +316,16 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
       ref.invalidate(dashboardProvider);
       ref.invalidate(mobileWorkspaceProvider);
     } catch (e) {
-      setState(() => _error = apiError(e));
+      if (mounted) setState(() => _error = apiError(e));
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
-  }
-
-  bool _freshDirectOn() {
-    final projectId = ref.read(activeProjectProvider);
-    final projects = ref.read(projectsProvider).valueOrNull ??
-        ref.read(mobileWorkspaceProvider).valueOrNull?.projects ??
-        const <ProjectItem>[];
-    return projects.any((p) => p.id == projectId && p.freshDirectEnabled);
   }
 
   String apiError(Object e) => ref.read(apiClientProvider).errorMessage(e);
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(projectsProvider);
     final asyncForm = ref.watch(formSyncProvider);
 
     // Automatically prefill existing answers when opened for a lead
@@ -433,10 +365,6 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                   _prefilledLeadId = null;
                   _leadId = widget.leadId;
                   _step = 0;
-                  _freshName.clear();
-                  _freshMobile.clear();
-                  _freshCity.clear();
-                  _productId = null;
                 }),
                 child: const Text('Submit another'),
               ),
@@ -446,15 +374,14 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
       );
     }
 
-    final products = ref.watch(productsProvider);
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Step-by-Step Form', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.ocean)),
         actions: [
           IconButton(
             tooltip: 'Refresh form schema',
-            onPressed: () => ref.read(formSyncProvider.notifier).refresh(force: true),
+            onPressed: () =>
+                ref.read(formSyncProvider.notifier).refresh(force: true),
             icon: const Icon(Icons.sync_rounded),
           ),
         ],
@@ -473,15 +400,17 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
           final stepFields = steps[clampedStep].where((f) => visible.contains(f.fieldId)).toList();
           final endEarly = _shouldEndEarly(stepFields);
           final isLast = endEarly || clampedStep >= steps.length - 1;
-          final freshDirect = _freshDirectOn();
-          final canProceed = _leadId != null || freshDirect;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
               Text(
                 form.title,
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: AppColors.ocean),
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.ocean,
+                ),
               ),
               Text(
                 'Step ${clampedStep + 1} of ${steps.length}${form.updatedAt.length >= 16 ? ' · Synced ${form.updatedAt.substring(0, 16)}' : ''}',
@@ -497,42 +426,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                   color: AppColors.ocean,
                 ),
               ),
-              if (_leadId == null && freshDirect && clampedStep == 0) ...[
-                const SizedBox(height: 14),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Step 1 · Merchant Details', style: TextStyle(fontWeight: FontWeight.w800)),
-                        const SizedBox(height: 8),
-                        TextField(controller: _freshName, decoration: const InputDecoration(labelText: 'Merchant name *')),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _freshMobile,
-                          keyboardType: TextInputType.phone,
-                          decoration: const InputDecoration(labelText: 'Mobile *'),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(controller: _freshCity, decoration: const InputDecoration(labelText: 'City')),
-                        const SizedBox(height: 8),
-                        products.when(
-                          data: (list) => DropdownButtonFormField<int>(
-                            key: ValueKey('fresh-product-$_productId'),
-                            initialValue: _productId != null && list.any((p) => p.id == _productId) ? _productId : null,
-                            items: list.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
-                            onChanged: (v) => setState(() => _productId = v),
-                            decoration: const InputDecoration(labelText: 'Product'),
-                          ),
-                          loading: () => const LinearProgressIndicator(),
-                          error: (e, st) => const SizedBox.shrink(),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ] else if (_leadId != null)
+              if (_leadId != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: Chip(
@@ -541,14 +435,6 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                       existingWs != null ? 'Lead #$_leadId · ${existingWs.lead.merchantName}' : 'Lead #$_leadId',
                     ),
                     backgroundColor: AppColors.mist,
-                  ),
-                )
-              else if (!freshDirect)
-                const Padding(
-                  padding: EdgeInsets.only(top: 12),
-                  child: Text(
-                    'Fresh Direct is off for this project. Open a lead from Leads tab, then fill this form.',
-                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
               if (steps.length > 1) ...[
@@ -583,7 +469,7 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                     photoLocation: _photoLocations[f.fieldId],
                     onChanged: (v) => setState(() => _setFieldValue(f, v)),
                     onCapture: (key, captured) => setState(() => _answers[key] = captured),
-                    onUpload: () => _uploadFile(f),
+                    onUpload: () => _uploadFile(f, form.project),
                   )),
               if (_error != null) ...[
                 const SizedBox(height: 8),
@@ -610,13 +496,11 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                   const Spacer(),
                   if (!isLast)
                     FilledButton(
-                      onPressed: (!canProceed || _uploading)
+                      onPressed: (_uploading)
                           ? null
                           : () {
                               final gap = _validateStep(
                                 stepFields,
-                                isIdentityStep: clampedStep == 0,
-                                freshDirect: freshDirect,
                               );
                               if (gap != null) {
                                 setState(() => _error = gap);
@@ -631,13 +515,11 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                     )
                   else
                     FilledButton(
-                      onPressed: (_submitting || !canProceed || _uploading)
+                      onPressed: (_submitting || _uploading)
                           ? null
                           : () {
                               final gap = _validateStep(
                                 stepFields,
-                                isIdentityStep: clampedStep == 0,
-                                freshDirect: freshDirect,
                               );
                               if (gap != null) {
                                 setState(() => _error = gap);
@@ -645,8 +527,12 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
                               }
                               _submit(form);
                             },
-                      style: FilledButton.styleFrom(backgroundColor: AppColors.coral),
-                      child: Text(_submitting ? 'Submitting…' : 'Submit & Complete'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.coral,
+                      ),
+                      child: Text(
+                        _submitting ? 'Submitting…' : 'Submit & Complete',
+                      ),
                     ),
                 ],
               ),
@@ -660,7 +546,8 @@ class _DynamicFormScreenState extends ConsumerState<DynamicFormScreen> {
 
 const optionCaptureMark = '__date__';
 
-String optionCaptureKey(String fieldId, String option) => '$fieldId$optionCaptureMark$option';
+String optionCaptureKey(String fieldId, String option) =>
+    '$fieldId$optionCaptureMark$option';
 
 String _pad2(int n) => n.toString().padLeft(2, '0');
 
@@ -707,7 +594,13 @@ class _FieldTile extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
           ),
           if (field.helpText != null && field.helpText!.isNotEmpty)
-            Text(field.helpText!, style: TextStyle(fontSize: 11, color: AppColors.ink.withValues(alpha: 0.45))),
+            Text(
+              field.helpText!,
+              style: TextStyle(
+                fontSize: 11,
+                color: AppColors.ink.withValues(alpha: 0.45),
+              ),
+            ),
           const SizedBox(height: 6),
           if (field.isFile)
             Column(
@@ -787,10 +680,16 @@ class _FieldTile extends StatelessWidget {
           else if (field.type == 'dropdown' || field.type == 'radio')
             DropdownButtonFormField<String>(
               key: ValueKey('${field.fieldId}-$value'),
-              initialValue: value is String && field.options.contains(value) ? value as String : null,
-              items: field.options.map((o) => DropdownMenuItem(value: o, child: Text(o))).toList(),
+              initialValue: value is String && field.options.contains(value)
+                  ? value as String
+                  : null,
+              items: field.options
+                  .map((o) => DropdownMenuItem(value: o, child: Text(o)))
+                  .toList(),
               onChanged: onChanged,
-              decoration: InputDecoration(hintText: field.placeholder ?? 'Select'),
+              decoration: InputDecoration(
+                hintText: field.placeholder ?? 'Select',
+              ),
             )
           else if (field.type == 'multiselect')
             Wrap(
@@ -801,7 +700,9 @@ class _FieldTile extends StatelessWidget {
                   label: Text(o),
                   selected: selected,
                   onSelected: (v) {
-                    final cur = List<String>.from(value is List ? value as List : []);
+                    final cur = List<String>.from(
+                      value is List ? value as List : [],
+                    );
                     if (v) {
                       cur.add(o);
                     } else {
@@ -815,7 +716,10 @@ class _FieldTile extends StatelessWidget {
           else
             TextFormField(
               initialValue: value?.toString() ?? '',
-              keyboardType: field.type == 'number' || field.type == 'currency' || field.type == 'phone'
+              keyboardType:
+                  field.type == 'number' ||
+                      field.type == 'currency' ||
+                      field.type == 'phone'
                   ? TextInputType.number
                   : field.type == 'email'
                       ? TextInputType.emailAddress
@@ -870,7 +774,9 @@ class _FieldTile extends StatelessWidget {
       final option = '${rule['option']}';
       if (!selected.contains(option)) continue;
       final key = optionCaptureKey(field.fieldId, option);
-      final label = '${rule['capture_label'] ?? ''}'.trim().isEmpty ? 'Choose date' : '${rule['capture_label']}'.trim();
+      final label = '${rule['capture_label'] ?? ''}'.trim().isEmpty
+          ? 'Choose date'
+          : '${rule['capture_label']}'.trim();
       final required = rule['capture_required'] != false;
       final current = answers[key]?.toString() ?? '';
       tiles.add(
@@ -880,7 +786,9 @@ class _FieldTile extends StatelessWidget {
             onPressed: () => _pickCapture(context, key, kind),
             icon: const Icon(Icons.calendar_month_rounded),
             label: Text(
-              current.isEmpty ? '$label${required ? ' *' : ''}' : current.replaceFirst('T', ' '),
+              current.isEmpty
+                  ? '$label${required ? ' *' : ''}'
+                  : current.replaceFirst('T', ' '),
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
@@ -890,7 +798,11 @@ class _FieldTile extends StatelessWidget {
     return tiles;
   }
 
-  Future<void> _pickCapture(BuildContext context, String key, String kind) async {
+  Future<void> _pickCapture(
+    BuildContext context,
+    String key,
+    String kind,
+  ) async {
     final now = DateTime.now();
     final date = await showDatePicker(
       context: context,
@@ -900,7 +812,10 @@ class _FieldTile extends StatelessWidget {
     );
     if (date == null || !context.mounted) return;
     if (kind == 'datetime') {
-      final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(now));
+      final time = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay.fromDateTime(now),
+      );
       if (time == null) return;
       onCapture(
         key,

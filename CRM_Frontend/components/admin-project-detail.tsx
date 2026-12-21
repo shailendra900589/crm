@@ -209,7 +209,7 @@ export function AdminProjectDetailPage({ projectId }: { projectId: number }) {
                 <button onClick={toggleFreshDirect}>
                   <Badge
                     status={project.fresh_direct_enabled ? "approved" : "rejected"}
-                    label={project.fresh_direct_enabled ? "Fresh Direct on" : "Fresh Direct off"}
+                    label={project.fresh_direct_enabled ? "Legacy Fresh Direct on" : "Legacy Fresh Direct off"}
                   />
                 </button>
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-medium">
@@ -503,7 +503,7 @@ export function AdminProjectDetailPage({ projectId }: { projectId: number }) {
                   checked={editing.fresh_direct_enabled === true}
                   onChange={(e) => setEditing({ ...editing, fresh_direct_enabled: e.target.checked })}
                 />
-                Show Fresh Direct on mobile (create lead from the form)
+                Allow Fresh Direct in older app versions
               </label>
             </div>
             <div className="mt-4 flex gap-2">

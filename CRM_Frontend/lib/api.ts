@@ -755,6 +755,16 @@ export const api = {
         q: opts?.q,
       })}`,
     ),
+  submitOnboarding: (
+    project: number,
+    answers: Record<string, unknown>,
+    remarks: string,
+    location?: GeoLocationPayload | null,
+  ) => request<FormSubmission & { lead_id: number; verification_work_id?: number }>(
+    "/api/leads/submit-onboarding/",
+    { method: "POST", body: JSON.stringify({ project, answers, remarks, location }) },
+  ),
+
   submitForm: (
     id: number,
     answers: Record<string, unknown>,

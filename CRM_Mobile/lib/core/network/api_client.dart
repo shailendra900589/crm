@@ -30,17 +30,25 @@ class ApiClient {
           handler.next(options);
         },
         onError: (err, handler) async {
-          if (err.response?.statusCode == 401 && !_refreshing) {
+          if (err.response?.statusCode == 401 &&
+              !_refreshing &&
+              err.requestOptions.extra['retriedAfterRefresh'] != true) {
             final ok = await _tryRefresh();
             if (ok) {
               final req = err.requestOptions;
+              req.extra['retriedAfterRefresh'] = true;
+              final body = req.data;
+              if (body is FormData) {
+                req.data = body.clone();
+                req.headers.remove(Headers.contentLengthHeader);
+              }
               final t = await _tokens.access;
               req.headers['Authorization'] = 'Bearer $t';
               try {
                 final res = await _dio.fetch(req);
                 return handler.resolve(res);
-              } catch (e) {
-                return handler.next(err);
+              } on DioException catch (retryError) {
+                return handler.next(retryError);
               }
             }
           }
@@ -61,10 +69,9 @@ class ApiClient {
     if (refresh == null || refresh.isEmpty) return false;
     _refreshing = true;
     try {
-      final res = await Dio(BaseOptions(baseUrl: AppConfig.apiBase)).post(
-        '/api/auth/refresh/',
-        data: {'refresh': refresh},
-      );
+      final res = await Dio(
+        BaseOptions(baseUrl: AppConfig.apiBase),
+      ).post('/api/auth/refresh/', data: {'refresh': refresh});
       final access = res.data['access'] as String?;
       if (access == null) return false;
       await _tokens.saveTokens(access: access, refresh: refresh);
@@ -80,11 +87,14 @@ class ApiClient {
   Future<Response<T>> get<T>(String path, {Map<String, dynamic>? query}) =>
       _dio.get<T>(path, queryParameters: query);
 
-  Future<Response<T>> post<T>(String path, {dynamic data}) => _dio.post<T>(path, data: data);
+  Future<Response<T>> post<T>(String path, {dynamic data}) =>
+      _dio.post<T>(path, data: data);
 
-  Future<Response<T>> patch<T>(String path, {dynamic data}) => _dio.patch<T>(path, data: data);
+  Future<Response<T>> patch<T>(String path, {dynamic data}) =>
+      _dio.patch<T>(path, data: data);
 
-  Future<Response<T>> put<T>(String path, {dynamic data}) => _dio.put<T>(path, data: data);
+  Future<Response<T>> put<T>(String path, {dynamic data}) =>
+      _dio.put<T>(path, data: data);
 
   String errorMessage(Object e) {
     if (e is DioException) {
