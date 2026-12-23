@@ -870,3 +870,37 @@ class OnboardingSubmissionTests(TestCase):
             response = self.client.post(self.url, payload, format="json")
             self.assertEqual(response.status_code, 201, response.data)
             self.assertEqual(FormSubmission.objects.get().answers["photo"], answers["photo"])
+
+    def test_ownly_geo_photo_and_retake_preserve_saved_answers(self):
+        import io
+        from PIL import Image
+
+        self.project.name = "Ownly (dummy)"
+        self.project.save(update_fields=["name"])
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            response = self.submit(photo=SimpleUploadedFile("original.jpg", b"fixture"))
+            self.assertEqual(response.status_code, 201, response.data)
+            lead = Lead.objects.get(pk=response.data["lead_id"])
+            sub = FormSubmission.objects.get(lead=lead)
+            # Simulate an older partial lead cache alongside a complete submission.
+            Lead.objects.filter(pk=lead.pk).update(custom_data={"legacy_name": "", "other_photo": "/media/other.jpg"})
+            image = io.BytesIO()
+            Image.new("RGB", (960, 720), "blue").save(image, "JPEG")
+            for mode in ("camera", "gallery"):
+                result = self.client.post(f"/api/leads/{lead.pk}/upload-form-file/", {
+                    "field_id": "photo", "capture_mode": mode,
+                    "latitude": "26.8467", "longitude": "80.9462",
+                    "location_address": "Gomti Nagar, Lucknow, Uttar Pradesh",
+                    "location_city": "Lucknow", "location_state": "Uttar Pradesh",
+                    "file": SimpleUploadedFile(mode + ".jpg", image.getvalue(), content_type="image/jpeg"),
+                }, format="multipart")
+                self.assertEqual(result.status_code, 200, result.data)
+                if mode == "camera":
+                    self.assertTrue(result.data["stamped"])
+                sub.refresh_from_db()
+                lead.refresh_from_db()
+                self.assertEqual(sub.answers.get("legacy_name"), "Demo Store")
+                self.assertEqual(sub.answers.get("legacy_phone"), "+91 98765 43210")
+                self.assertEqual(sub.answers["other_photo"], "/media/other.jpg")
+                self.assertEqual(sub.answers["photo"], result.data["url"])
+                self.assertEqual(lead.custom_data, sub.answers)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -355,6 +356,7 @@ def _apply_submission_location(sub: FormSubmission, location: dict | None, updat
                 update_fields.append(col)
 
 
+@transaction.atomic
 def sync_lead_form_data(
     lead: Lead,
     answers: dict | None = None,
@@ -383,14 +385,27 @@ def sync_lead_form_data(
             lead.save(update_fields=["custom_data", "updated_at"])
         return None
 
-    old_answers = dict(lead.custom_data or {}) if isinstance(lead.custom_data, dict) else {}
-    merged = merge_form_answers(lead, answers if answers is not None else old_answers, form)
+    # Photo processing may outlast another save. Serialize writes and read the
+    # current answers only after acquiring the lead lock.
+    lead.custom_data = Lead.objects.select_for_update().values_list("custom_data", flat=True).get(pk=lead.pk)
+    existing = FormSubmission.objects.filter(lead=lead, custom_form=form).first()
+    old_answers = dict(lead.custom_data) if isinstance(lead.custom_data, dict) else {}
+    if action == FormSubmissionHistory.Action.FILE_UPLOAD:
+        # A file upload is a one-field patch, never a full form submission.
+        # Preserve even legacy keys and answers absent from a partial lead cache.
+        merged = dict(existing.answers) if existing and isinstance(existing.answers, dict) else {}
+        for key, value in old_answers.items():
+            if key not in merged or value not in (None, "", [], {}):
+                merged[key] = value
+        field_id = meta["field_id"]
+        merged[field_id] = answers[field_id]
+    else:
+        merged = merge_form_answers(lead, answers if answers is not None else old_answers, form)
     lead.custom_data = merged
     lead.save(update_fields=["custom_data", "updated_at"])
 
     effective_actor = actor or getattr(lead, "bdm", None)
     now = timezone.now()
-    existing = FormSubmission.objects.filter(lead=lead, custom_form=form).first()
     prev_answers = None
 
     if existing is None:

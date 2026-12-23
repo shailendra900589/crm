@@ -2543,11 +2543,10 @@ class LeadViewSet(viewsets.ModelViewSet):
         # Persist immediately so Docs tab / dashboards see the file without losing original submitter
         from .form_sync import sync_lead_form_data
 
-        custom = dict(lead.custom_data or {})
-        custom[field_id] = url
         sync_lead_form_data(
             lead,
-            custom,
+            {field_id: url},
+            form=form,
             actor=request.user,
             bump_submitted_at=False,
             preserve_submitter=True,
