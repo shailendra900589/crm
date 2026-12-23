@@ -292,7 +292,7 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
         from .models import FormSubmissionHistory
 
         history_rows = list(
-            FormSubmissionHistory.objects.filter(lead_id__in=lead_ids)
+            FormSubmissionHistory.objects.filter(lead_id__in=lead_ids, submission__isnull=False)
             .select_related("lead", "lead__merchant", "lead__project", "custom_form", "submitted_by")
             .order_by("-submitted_at", "-id")[:2000]
         )

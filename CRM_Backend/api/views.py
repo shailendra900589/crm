@@ -2540,6 +2540,26 @@ class LeadViewSet(viewsets.ModelViewSet):
         if not url.startswith("http"):
             url = request.build_absolute_uri(url)
 
+        result = Response({
+            "url": url,
+            "name": safe_name,
+            "path": path,
+            "field_id": field_id,
+            "stamped": stamped,
+            "capture_mode": cap_mode,
+            "location": resolved_loc or None,
+        })
+
+        # A lead ID may exist before the first Submit. Saving Lead, LeadDocument
+        # or FormSubmission here would publish dashboard updates mid-draft.
+        if not FormSubmission.objects.filter(lead=lead, custom_form=form).exists():
+            FormSubmissionHistory.objects.create(
+                lead=lead, custom_form=form, submitted_by=request.user,
+                action=FormSubmissionHistory.Action.FILE_UPLOAD,
+                answers={field_id: url}, meta=dict(result.data),
+            )
+            return result
+
         # Persist immediately so Docs tab / dashboards see the file without losing original submitter
         from .form_sync import sync_lead_form_data
 
@@ -2560,6 +2580,11 @@ class LeadViewSet(viewsets.ModelViewSet):
             location=resolved_loc or None,
         )
 
+        self._save_uploaded_document(lead, field_def, field_id, path, safe_name)
+        return result
+
+    @staticmethod
+    def _save_uploaded_document(lead, field_def, field_id, path, safe_name):
         # Mark documents pack as pending verification for Manager/TL/Admin
         doc, _ = LeadDocument.objects.get_or_create(lead=lead)
         label_l = (field_def.get("label") or "").lower()
@@ -2586,16 +2611,6 @@ class LeadViewSet(viewsets.ModelViewSet):
         doc.verification_status = LeadDocument.VerificationStatus.PENDING
         doc.verified_by = None
         doc.save()
-
-        return Response({
-            "url": url,
-            "name": safe_name,
-            "path": path,
-            "field_id": field_id,
-            "stamped": stamped,
-            "capture_mode": cap_mode,
-            "location": resolved_loc or None,
-        })
 
     @action(detail=False, methods=["post"], parser_classes=[MultiPartParser, FormParser], url_path="upload-temp-file")
     def upload_temp_file(self, request):
@@ -2698,7 +2713,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             })
 
         hist_qs = list(
-            FormSubmissionHistory.objects.filter(lead=lead)
+            FormSubmissionHistory.objects.filter(lead=lead, submission__isnull=False)
             .select_related("submitted_by", "custom_form")
             .order_by("-submitted_at", "-id")[:30]
         )
@@ -2818,7 +2833,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             .first()
         )
         history = list(
-            FormSubmissionHistory.objects.filter(lead=lead)
+            FormSubmissionHistory.objects.filter(lead=lead, submission__isnull=False)
             .select_related("submitted_by", "custom_form")
             .order_by("-submitted_at", "-id")[:30]
         )
@@ -3021,18 +3036,27 @@ class LeadViewSet(viewsets.ModelViewSet):
         from .geo import extract_location_payload, resolve_location_details
 
         loc = resolve_location_details(extract_location_payload(request.data))
-        if not loc:
-            # Fallback to any GPS captured during recent file upload on this lead
-            recent_file_ev = (
-                FormSubmissionHistory.objects.filter(
-                    lead=lead, action=FormSubmissionHistory.Action.FILE_UPLOAD
-                )
-                .order_by("-submitted_at", "-id")
-                .first()
-            )
-            if recent_file_ev and isinstance(recent_file_ev.meta, dict) and recent_file_ev.meta.get("location"):
-                loc = dict(recent_file_ev.meta["location"])
+        # Only bind the current user's selected uploads. Ignore discarded retakes.
+        uploads = FormSubmissionHistory.objects.filter(
+            lead=lead, custom_form=form, submitted_by=request.user,
+            action=FormSubmissionHistory.Action.FILE_UPLOAD,
+        ).order_by("-submitted_at", "-id")
+        file_fields = {f["field_id"]: f for f in form.schema or [] if f.get("type") == "file" and f.get("field_id")}
+        selected = []
+        pending_keys = {key for key in file_fields if answers.get(key)}
+        for event in uploads.iterator() if pending_keys else ():
+            meta = event.meta or {}
+            key = meta.get("field_id")
+            if key not in pending_keys or answers[key] != event.answers.get(key):
+                continue
+            if not loc and meta.get("location"):
+                loc = dict(meta["location"])
                 loc["source"] = loc.get("source") or "photo_gps"
+            if event.submission_id is None and meta.get("path"):
+                selected.append(event)
+            pending_keys.remove(key)
+            if not pending_keys:
+                break
 
         if loc.get("city") and lead.merchant_id and not (lead.merchant.city or "").strip():
             lead.merchant.city = str(loc["city"])[:100]
@@ -3051,6 +3075,14 @@ class LeadViewSet(viewsets.ModelViewSet):
         )
         if not sub:
             return Response({"detail": "Could not save form submission."}, status=status.HTTP_400_BAD_REQUEST)
+
+        for event in selected:
+            meta = event.meta
+            key = meta["field_id"]
+            field = file_fields[key]
+            self._save_uploaded_document(lead, field, key, meta["path"], meta["name"])
+            event.submission = sub
+            event.save(update_fields=["submission"])
 
         from .workflow_views import ensure_verification_work_for_submission
 

@@ -904,3 +904,59 @@ class OnboardingSubmissionTests(TestCase):
                 self.assertEqual(sub.answers["other_photo"], "/media/other.jpg")
                 self.assertEqual(sub.answers["photo"], result.data["url"])
                 self.assertEqual(lead.custom_data, sub.answers)
+
+    def test_ownly_before_submit_photo_does_not_publish_or_refresh_form(self):
+        import io
+        from unittest.mock import patch
+        from PIL import Image
+        from api.models import VerificationWork
+
+        self.project.name = "Ownly (dummy)"
+        self.project.save(update_fields=["name"])
+        draft = {"legacy_name": "Ownly Store", "legacy_phone": "9876543210"}
+        schema_url = f"/api/projects/{self.project.pk}/custom-form/"
+        before = self.client.get(schema_url)
+        self.assertEqual(before.status_code, 200)
+        jpeg = io.BytesIO()
+        Image.new("RGB", (960, 720), "green").save(jpeg, "JPEG")
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            for has_lead in (False, True):
+                endpoint = "/api/leads/upload-temp-file/"
+                if has_lead:
+                    merchant = Merchant.objects.create(project=self.project, name="Ownly Store", mobile="9876543210")
+                    lead = Lead.objects.create(project=self.project, merchant=merchant, bdm=self.user)
+                    endpoint = f"/api/leads/{lead.pk}/upload-form-file/"
+                    workspace = f"/api/leads/{lead.pk}/workspace/"
+                    initial = self.client.get(workspace)
+                    self.assertEqual(initial.status_code, 200, initial.data)
+                for mode in ("camera", "gallery"):
+                    with patch("api.signals._broadcast") as broadcast:
+                        response = self.client.post(endpoint, {
+                            "project": self.project.pk, "field_id": "photo", "capture_mode": mode,
+                            "latitude": "26.8467", "longitude": "80.9462",
+                            "location_address": "Lucknow", "location_state": "Uttar Pradesh",
+                            "file": SimpleUploadedFile("ownly.jpg", jpeg.getvalue(), content_type="image/jpeg"),
+                        }, format="multipart")
+                    self.assertEqual(response.status_code, 200, response.data)
+                    if mode == "camera":
+                        self.assertTrue(response.data["stamped"])
+                    self.assertFalse(FormSubmission.objects.exists())
+                    self.assertFalse(VerificationWork.objects.exists())
+                    broadcast.assert_not_called()
+                    self.assertEqual(self.client.get(schema_url).data, before.data)
+                    if has_lead:
+                        lead.refresh_from_db()
+                        self.assertEqual(lead.custom_data, {})
+                        current = self.client.get(workspace)
+                        self.assertEqual(current.data, initial.data)
+                    else:
+                        self.assertFalse(Lead.objects.exists())
+            submitted = self.client.post(f"/api/leads/{lead.pk}/form_submission/", {
+                "answers": {**draft, "photo": response.data["url"]},
+            }, format="json")
+            self.assertEqual(submitted.status_code, 200, submitted.data)
+            self.assertEqual(FormSubmission.objects.get().answers, {**draft, "photo": response.data["url"]})
+            self.assertEqual(VerificationWork.objects.count(), 1)
+            sub = FormSubmission.objects.get()
+            self.assertAlmostEqual(float(sub.latitude), 26.8467, places=4)
+            self.assertEqual(sub.history.filter(action="file_upload").count(), 1)

@@ -554,17 +554,17 @@ class LeadSerializer(serializers.ModelSerializer):
 
     def get_submission_count(self, obj):
         if hasattr(obj, "_prefetched_objects_cache") and "submission_history" in obj._prefetched_objects_cache:
-            return len(obj._prefetched_objects_cache["submission_history"])
+            return sum(event.submission_id is not None for event in obj._prefetched_objects_cache["submission_history"])
         if self.context.get("include_history"):
-            return obj.submission_history.count()
+            return obj.submission_history.filter(submission__isnull=False).count()
         return 1 if self._latest_sub(obj) else 0
 
     def get_submission_history(self, obj):
         if hasattr(obj, "_prefetched_objects_cache") and "submission_history" in obj._prefetched_objects_cache:
-            events = list(obj._prefetched_objects_cache["submission_history"])[:20]
+            events = [event for event in obj._prefetched_objects_cache["submission_history"] if event.submission_id is not None][:20]
             return FormSubmissionHistorySerializer(events, many=True).data
         if self.context.get("include_history"):
-            events = list(obj.submission_history.select_related("submitted_by")[:20])
+            events = list(obj.submission_history.filter(submission__isnull=False).select_related("submitted_by")[:20])
             return FormSubmissionHistorySerializer(events, many=True).data
         return []
 
