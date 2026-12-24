@@ -15,10 +15,34 @@ type ProjectedPin = {
   inBounds: boolean;
 };
 
+const ist = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+const dimensions = ["state", "project_name", "category", "product_name", "status_display", "submitted_by_name"] as const;
+const labels = ["States", "Projects", "Categories", "Products", "Statuses", "Submitters"];
+type Dimension = typeof dimensions[number];
+
+function exportPins(rows: SubmissionMapPin[]) {
+  const cell = (value: unknown) => {
+    const text = String(value ?? "");
+    const safe = typeof value === "string" && /^[\s]*[=+@-]/.test(text) ? "'" + text : text;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  const csv = [
+    ["Submitted (IST)", "Project", "Merchant", "State", "City", "Category", "Product", "Status", "Submitted by", "Latitude", "Longitude", "Accuracy (m)", "Address", "GPS source", "Lead ID", "Submission ID"],
+    ...rows.map(p => [p.submitted_at ? ist.format(new Date(p.submitted_at)) : "", p.project_name,
+      p.merchant_name, p.state, p.city, p.category, p.product_name, p.status_display, p.submitted_by_name,
+      p.latitude, p.longitude, p.accuracy, p.address, p.source, p.lead_id, p.id]),
+  ].map(row => row.map(cell).join(",")).join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
+  link.download = "submission-locations.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export function IndiaSubmissionMap({
   pins,
   title = "Form Fill Locations (India Map)",
-  subtitle = "Live geo-pins captured automatically whenever forms are submitted",
+  subtitle = "Submission GPS · Hover for details or click to select",
   dark = false,
 }: {
   pins: SubmissionMapPin[];
@@ -34,58 +58,64 @@ export function IndiaSubmissionMap({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
+  const [filters, setFilters] = useState<Partial<Record<Dimension,string>>>({});
+  const locations = useMemo(() => {
+    const ctx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    const boundaries = ctx ? INDIA_STATE_PATHS.map(st => ({name:st.name, path:new Path2D(st.d)})) : [];
+    return pins.map(pin => {
+      const point = projectIndiaPoint(pin.latitude, pin.longitude);
+      const state = pin.state?.trim() || (point.inBounds && ctx
+        ? boundaries.find(st => ctx.isPointInPath(st.path,point.x,point.y,"evenodd"))?.name : "");
+      return {...pin, state:state || "Unknown", category:pin.category || "Unspecified",
+        product_name:pin.product_name || "Unassigned"};
+    });
+  }, [pins]);
+  const choices = useMemo(() => dimensions.map(key =>
+    Array.from(new Set(locations.map(p => p[key]).filter(Boolean))).sort()
+  ), [locations]);
   const filteredPins = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return pins;
-    return pins.filter((p) =>
-      [p.merchant_name, p.merchant_city, p.city, p.state, p.address, p.submitted_by_name, p.project_name]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q)),
-    );
-  }, [pins, search]);
+    return locations.filter(p => dimensions.every(key => !filters[key] || filters[key] === p[key]) &&
+      (!q || [p.merchant_name, p.merchant_city, p.city, p.address, ...dimensions.map(key=>p[key])]
+        .some(v=>v?.toLowerCase().includes(q))));
+  }, [locations, search, filters]);
 
   const projectedPins = useMemo<ProjectedPin[]>(() => {
-    // Disperse pins sitting at identical GPS coordinates along a crisp micro-spiral so every pin stays clickable
-    const seenBuckets = new Map<string, number>();
-    return filteredPins.map((pin) => {
-      const base = projectIndiaPoint(pin.latitude, pin.longitude);
-      const key = `${Math.round(base.x * 2)}:${Math.round(base.y * 2)}`;
-      const dupIdx = seenBuckets.get(key) || 0;
-      seenBuckets.set(key, dupIdx + 1);
-      if (dupIdx === 0) return { pin, ...base };
-      const angle = dupIdx * 2.39996;
-      const radius = Math.min(18, 4.5 + Math.sqrt(dupIdx) * 3.5) / Math.sqrt(zoom);
-      return {
-        pin,
-        x: base.x + Math.cos(angle) * radius,
-        y: base.y + Math.sin(angle) * radius,
-        inBounds: base.inBounds,
-      };
-    });
-  }, [filteredPins, zoom]);
+    return filteredPins.map(pin => ({pin, ...projectIndiaPoint(pin.latitude,pin.longitude)}));
+  }, [filteredPins]);
+
+  const markers = useMemo(() => {
+    const groups = new Map<string,ProjectedPin[]>();
+    for (const item of projectedPins) {
+      const key = item.pin.latitude + "," + item.pin.longitude;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(item);
+    }
+    return Array.from(groups.values());
+  }, [projectedPins]);
 
   const stateCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const p of pins) {
+    for (const p of filteredPins) {
       const st = (p.state || "").trim().toLowerCase();
       if (st) map.set(st, (map.get(st) || 0) + 1);
     }
     return map;
-  }, [pins]);
+  }, [filteredPins]);
 
   const activePin = useMemo(
-    () => projectedPins.find((p) => p.pin.id === selectedId)?.pin || projectedPins[0]?.pin || null,
-    [projectedPins, selectedId],
+    () => projectedPins.find((p) => p.pin.id === (hoverPin ?? selectedId))?.pin || projectedPins[0]?.pin || null,
+    [projectedPins, selectedId, hoverPin],
   );
 
   const uniquePlaces = useMemo(() => {
     const set = new Set<string>();
-    for (const p of pins) {
-      const place = p.state || p.city || p.merchant_city;
+    for (const p of filteredPins) {
+      const place = p.latitude + "," + p.longitude;
       if (place) set.add(place.trim());
     }
     return set.size;
-  }, [pins]);
+  }, [filteredPins]);
 
   const zoomBy = (factor: number) => {
     setZoom((z) => {
@@ -166,7 +196,7 @@ export function IndiaSubmissionMap({
             )}
           >
             <Navigation className="h-3 w-3" />
-            {pins.length} pinned
+            {filteredPins.length} of {pins.length} pinned
           </span>
           {uniquePlaces > 0 && (
             <span
@@ -181,6 +211,23 @@ export function IndiaSubmissionMap({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-end gap-2 border-b border-slate-200 p-3 dark:border-slate-700">
+        {dimensions.map((key,i) => (
+          <label key={key} className="min-w-[128px] flex-1 text-xs font-medium">
+            {labels[i]}
+            <select value={filters[key] || ""} onChange={e => setFilters({...filters,[key]:e.target.value})}
+              className={cn("mt-1 block h-9 w-full rounded-lg border px-2 text-xs",
+                dark ? "border-slate-700 bg-slate-950 text-slate-100" : "border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100")}>
+              <option value="">All</option>
+              {choices[i].map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label>
+        ))}
+        <button type="button" className="h-9 px-2 text-xs font-medium" onClick={()=>{setSearch("");setFilters({});setSelectedId(null);}}>Reset</button>
+        <button type="button" className="h-9 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+          disabled={!filteredPins.length} onClick={()=>exportPins(filteredPins)}>Export CSV ({filteredPins.length})</button>
+      </div>
+
       <div className="grid gap-0 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         {/* Interactive India SVG Map */}
         <div
@@ -189,6 +236,13 @@ export function IndiaSubmissionMap({
             dark ? "bg-slate-950/70" : "bg-slate-50/70 dark:bg-slate-950/70",
           )}
         >
+          {hoverPin && activePin && (
+            <div className="pointer-events-none absolute bottom-3 left-3 z-20 max-w-[90%] rounded-xl bg-slate-950/95 px-4 py-3 text-xs leading-5 text-white shadow-xl ring-1 ring-slate-700">
+              <strong>{activePin.merchant_name} · {activePin.project_name}</strong>
+              <p>{activePin.city} {activePin.state} · {activePin.category} · {activePin.status_display}</p>
+              <p>{activePin.submitted_by_name} · {activePin.submitted_at && ist.format(new Date(activePin.submitted_at))} IST</p>
+            </div>
+          )}
           {/* Top-left hover state indicator */}
           <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2">
             {hoverState ? (
@@ -212,7 +266,7 @@ export function IndiaSubmissionMap({
                   dark ? "bg-slate-900/60 text-slate-400" : "bg-white/80 text-slate-500 dark:bg-slate-900/60 dark:text-slate-400",
                 )}
               >
-                India · Click any pin to inspect
+                Hover for details · Click a count to cycle
               </span>
             )}
           </div>
@@ -281,6 +335,7 @@ export function IndiaSubmissionMap({
                   <path
                     key={st.name}
                     d={st.d}
+                    onClick={() => setFilters({...filters,state:filters.state === st.name ? "" : st.name})}
                     onMouseEnter={() => setHoverState(st.name)}
                     onMouseLeave={() => setHoverState(null)}
                     className={cn(
@@ -305,7 +360,14 @@ export function IndiaSubmissionMap({
 
             {/* Submission GPS Pins */}
             <g>
-              {projectedPins.map(({ pin, x, y, inBounds }) => {
+              {markers.map(group => {
+                const index = group.findIndex(item => item.pin.id === selectedId);
+                const {pin,x,y,inBounds} = group[Math.max(index,0)];
+                const cycle = () => {
+                  const next = group[(index + 1) % group.length].pin.id;
+                  setSelectedId(next);
+                  setHoverPin(next);
+                };
                 if (!inBounds) return null;
                 const isSelected = activePin?.id === pin.id;
                 const isHovered = hoverPin === pin.id;
@@ -314,16 +376,18 @@ export function IndiaSubmissionMap({
                 const pinColor = pin.project_color || "#0284c7";
                 return (
                   <g
-                    key={pin.id}
-                    data-pin="1"
+                    key={group[0].pin.id}
+                    data-pin="1" role="button" tabIndex={0} aria-label={pin.project_name + " · " + pin.merchant_name}
+                    onFocus={()=>setHoverPin(pin.id)} onBlur={()=>setHoverPin(null)}
+                    onKeyDown={e=>{if(e.key==="Enter") cycle();}}
                     transform={`translate(${x}, ${y})`}
                     className="cursor-pointer"
-                    onClick={() => setSelectedId(pin.id)}
+                    onClick={cycle}
                     onMouseEnter={() => setHoverPin(pin.id)}
                     onMouseLeave={() => setHoverPin(null)}
                   >
                     <title>
-                      {`${pin.merchant_name}${pin.city || pin.state ? ` · ${[pin.city, pin.state].filter(Boolean).join(", ")}` : ""} (${formatCoordPair(pin.latitude, pin.longitude)})`}
+                      {`${pin.project_name} · ${pin.merchant_name} · ${pin.submitted_by_name}${pin.city || pin.state ? ` · ${[pin.city, pin.state].filter(Boolean).join(", ")}` : ""} (${formatCoordPair(pin.latitude, pin.longitude)})`}
                     </title>
                     {isSelected && (
                       <circle r={r * 2.1} fill={pinColor} fillOpacity={0.22} className="animate-pulse" />
@@ -334,6 +398,8 @@ export function IndiaSubmissionMap({
                       stroke="#ffffff"
                       strokeWidth={(isSelected ? 2.2 : 1.4) * inv}
                     />
+                    {group.length > 1 && <text y={-10*inv} textAnchor="middle" fontSize={14*inv}
+                      stroke="#0f172a" strokeWidth={3*inv} paintOrder="stroke" fill="white">{group.length}</text>}
                   </g>
                 );
               })}
@@ -379,6 +445,7 @@ export function IndiaSubmissionMap({
                   dark ? "border-slate-700 bg-slate-950/70" : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950/70",
                 )}
               >
+                <p>{activePin.category} · {activePin.product_name}</p>
                 <p className="font-mono text-[11px] font-semibold text-sky-500">
                   {formatCoordPair(activePin.latitude, activePin.longitude)}
                   {activePin.accuracy ? ` (±${Math.round(activePin.accuracy)}m)` : ""}
@@ -390,7 +457,7 @@ export function IndiaSubmissionMap({
                 )}
                 {activePin.submitted_at && (
                   <p className={cn("text-[11px]", dark ? "text-slate-500" : "text-slate-400")}>
-                    {new Date(activePin.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                    {ist.format(new Date(activePin.submitted_at)) + " IST"}
                   </p>
                 )}
               </div>
@@ -440,7 +507,7 @@ export function IndiaSubmissionMap({
             </div>
           ) : (
             <div className="border-b p-6 text-center text-xs text-slate-400">
-              No GPS-pinned submissions yet in this view. Mobile &amp; Web form submissions automatically pin their fill location by default.
+              {pins.length ? "No matching locations. Try resetting the filters." : "No recorded GPS in this view. Allow location access when submitting a form."}
             </div>
           )}
 

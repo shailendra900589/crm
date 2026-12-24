@@ -972,7 +972,7 @@ function LeadDetailModal({
         const errors = validateVisibleAnswers(fillSchema, formData);
         if (errors.length) throw new Error(errors.join(", "));
       }
-      const loc = await captureBrowserLocation();
+      const loc = await captureBrowserLocation({ forceFresh: true });
       return api.submitForm(lead!.id, formData, { location: loc });
     },
     onSuccess: (sub) => {

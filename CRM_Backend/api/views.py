@@ -311,22 +311,38 @@ def _first_submission_photo_url(sub, request=None):
     return url
 
 
-def _build_submission_map_pins(sub_qs, request=None, limit: int = 250):
-    rows = list(
-        sub_qs.filter(latitude__isnull=False, longitude__isnull=False)
-        .select_related(
-            "lead",
-            "lead__merchant",
-            "lead__project",
-            "lead__bdm",
-            "submitted_by",
-            "first_submitted_by",
-            "custom_form",
-        )
-        .order_by("-submitted_at", "-id")[:limit]
-    )
+def _build_submission_map_pins(sub_qs, request=None):
+    from django.db.models import OuterRef, Subquery, Exists
+    from .geo import extract_location_payload, parse_lat_lng
+
+    # Only use GPS explicitly attached to this submission, never merchant addresses.
+    historical = FormSubmissionHistory.objects.filter(
+        submission_id=OuterRef("pk"), lead_id=OuterRef("lead_id"),
+        action=FormSubmissionHistory.Action.SUBMITTED, meta__location__latitude__isnull=False,
+    ).order_by("-submitted_at", "-pk")
+    rows = (sub_qs.filter(Q(latitude__isnull=False, longitude__isnull=False) | Exists(historical))
+            .annotate(saved_location=Subquery(historical.values("meta")[:1]))
+            .select_related("lead__merchant", "lead__project", "lead__bdm", "lead__product",
+                            "submitted_by", "first_submitted_by", "custom_form")
+            .order_by("-submitted_at", "-id").distinct())
     pins = []
-    for sub in rows:
+    for sub in rows.iterator(chunk_size=500):
+        lat, lng, accuracy = parse_lat_lng(sub.latitude, sub.longitude, sub.location_accuracy)
+        saved = {}
+        if lat is None:
+            saved = extract_location_payload(sub.saved_location or {})
+            if not saved:
+                continue
+            lat, lng, accuracy = saved["latitude"], saved["longitude"], saved["accuracy"]
+        category = ""
+        for field in sub.custom_form.schema or []:
+            if isinstance(field, dict) and slugify(field.get("label") or "") in (
+                "category", "merchant-category", "business-category", "shop-category", "product-category"
+            ):
+                value = (sub.answers or {}).get(field.get("field_id"))
+                if value:
+                    category = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+                    break
         lead = getattr(sub, "lead", None)
         proj = getattr(lead, "project", None) if lead else None
         merch = getattr(lead, "merchant", None) if lead else None
@@ -346,13 +362,13 @@ def _build_submission_map_pins(sub_qs, request=None, limit: int = 250):
                 "bdm_name": (bdm.get_full_name() or bdm.username) if bdm else "",
                 "submitted_by_name": (submitter.get_full_name() or submitter.username) if submitter else "",
                 "submitted_at": timezone.localtime(sub.submitted_at).isoformat() if sub.submitted_at else None,
-                "latitude": float(sub.latitude),
-                "longitude": float(sub.longitude),
-                "accuracy": sub.location_accuracy,
-                "address": sub.location_address or "",
-                "city": sub.location_city or (merch.city if merch else ""),
-                "state": sub.location_state or "",
-                "source": sub.location_source or "gps",
+                "latitude": lat, "longitude": lng, "accuracy": accuracy,
+                "category": category,
+                "product_name": lead.product.name if lead.product_id else "",
+                "address": saved.get("address") or sub.location_address or "",
+                "city": saved.get("city") or sub.location_city or "",
+                "state": saved.get("state") or sub.location_state or "",
+                "source": "submission_history" if saved else sub.location_source or "gps",
                 "photo_url": _first_submission_photo_url(sub, request=request),
             }
         )

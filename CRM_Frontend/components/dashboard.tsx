@@ -213,7 +213,7 @@ export function DashboardView() {
         const errors = validateVisibleAnswers(fillSchema, formData);
         if (errors.length) throw new Error(errors.join(", "));
       }
-      const loc = await captureBrowserLocation();
+      const loc = await captureBrowserLocation({ forceFresh: true });
       if (onboardMode === "fresh") {
         if (!projectNum) throw new Error("Select a project before submitting.");
         return api.submitOnboarding(projectNum, formData, remarks, loc);
@@ -266,7 +266,7 @@ export function DashboardView() {
         const errors = validateVisibleAnswers(fillSchema, visitModalFormData);
         if (errors.length) throw new Error(errors.join(", "));
       }
-      const loc = await captureBrowserLocation();
+      const loc = await captureBrowserLocation({ forceFresh: true });
       return api.submitForm(activeVisit!.lead, visitModalFormData, {
         visit_id: activeVisit!.id,
         remarks: visitModalRemarks,

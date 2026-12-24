@@ -290,6 +290,28 @@ class DeepAuditRegressionTests(TestCase):
         )
         self.client = APIClient()
 
+    def test_map_history_category_and_more_than_250(self):
+        from api.views import _build_submission_map_pins
+        from api.models import FormSubmissionHistory
+        self.form_a.schema.append({"field_id":"cat", "type":"text", "label":"Shop Category"})
+        self.form_a.save()
+        merchant = Merchant.objects.create(project=self.proj_a, name="Test", mobile="9876543210")
+        leads = Lead.objects.bulk_create([Lead(project=self.proj_a, merchant=merchant, bdm=self.bdm_a) for _ in range(253)])
+        def item(lead, **kw):
+            return FormSubmission(custom_form=self.form_a, lead=lead, submitted_by=self.bdm_a,
+                                  answers={"cat":"Retail"}, **kw)
+        FormSubmission.objects.bulk_create([item(lead, latitude=26.84, longitude=80.94) for lead in leads[:251]])
+        old = item(leads[-2])
+        old.save()
+        FormSubmissionHistory.objects.create(submission=old, lead=old.lead, custom_form=self.form_a,
+            action="submitted", meta={"location":{"latitude":28.6, "longitude":77.2, "state":"Delhi"}})
+        item(leads[-1]).save()
+        pins = _build_submission_map_pins(FormSubmission.objects.filter(lead__project=self.proj_a))
+        self.assertEqual(len(pins), 252)
+        self.assertEqual(pins[0]["state"], "Delhi")
+        self.assertEqual(pins[0]["category"], "Retail")
+        self.assertEqual(pins[0]["project_id"], self.proj_a.pk)
+
     def test_lead_product_from_form_and_submission_order(self):
         from api.models import Product
         product = Product.objects.create(project=self.proj_a, name="Starter", slug="starter")

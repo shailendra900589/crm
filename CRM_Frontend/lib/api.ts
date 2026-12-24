@@ -1231,6 +1231,8 @@ export type UploadedFormFileResponse = {
 };
 
 export type SubmissionMapPin = {
+  category?: string;
+  product_name?: string;
   id: number;
   lead_id: number;
   merchant_name: string;

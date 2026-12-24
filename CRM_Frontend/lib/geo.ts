@@ -44,7 +44,7 @@ export async function captureBrowserLocation(options?: {
     lastCapturedMs = Date.now();
     return loc;
   } catch {
-    return lastKnownLocation;
+    return options?.forceFresh ? null : getCachedBrowserLocation();
   }
 }
 
