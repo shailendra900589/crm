@@ -1,3 +1,4 @@
+import csv
 import io
 import os
 
@@ -5,6 +6,8 @@ from django.http import FileResponse
 from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+
+from .form_sync import resolved_answers
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -82,7 +85,26 @@ def _answer_display(value):
 
 def _form_columns_for_leads(leads):
     """Ordered unique form field columns from project forms + answers."""
-    from .models import CustomForm
+    from .models import CustomForm, FormSubmissionHistory
+    from django.db.models import OuterRef, Subquery
+    from django.db.models import prefetch_related_objects
+
+    prefetch_related_objects(leads, "form_submissions__custom_form")
+    submissions = {lead.pk: _latest_submission(lead) for lead in leads}
+    sparse = [sub.pk for sub in submissions.values() if sub and not any(
+        field.get("type") not in ("file", "step_break") and (sub.answers or {}).get(field.get("field_id")) not in (None, "", [], {})
+        for field in sub.custom_form.schema or [] if isinstance(field, dict)
+    )]
+    if sparse:
+        latest = FormSubmissionHistory.objects.filter(submission_id=OuterRef("submission_id")).exclude(
+            action__in=["file_upload", "document_upload"]
+        ).order_by("-submitted_at", "-id")
+        snapshots = dict(FormSubmissionHistory.objects.filter(
+            submission_id__in=sparse, pk=Subquery(latest.values("pk")[:1])
+        ).values_list("submission_id", "answers"))
+        for sub in submissions.values():
+            if sub:
+                sub._saved_snapshot = snapshots.get(sub.pk)
 
     project_ids = {
         pid for pid in (getattr(l, "project_id", None) for l in leads) if isinstance(pid, int)
@@ -109,7 +131,7 @@ def _form_columns_for_leads(leads):
 
     # Include any answer keys not in schema (legacy fills)
     for lead in leads:
-        data = lead.custom_data or {}
+        data = resolved_answers(lead, submissions[lead.pk], forms.get(lead.project_id))
         if not isinstance(data, dict):
             continue
         for fid in data.keys():
@@ -163,11 +185,7 @@ def _submission_place_text(sub):
     return ", ".join(parts)
 
 
-def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
-    wb = Workbook()
-    ws = wb.active or wb.create_sheet("Leads")
-    ws.title = "Leads"
-    form_cols = _form_columns_for_leads(leads)
+def _lead_rows(leads, form_cols, submissions_cache):
     headers = [
         "ID",
         "Project",
@@ -190,10 +208,8 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
         "Created At (IST)",
         "Updated At (IST)",
     ] + [label for _, label in form_cols]
-    _style_header(ws, headers)
-
-    submissions_cache = {}
-    for row, lead in enumerate(leads, 2):
+    yield [_safe_excel_cell(value) for value in headers]
+    for lead in leads:
         sub = _latest_submission(lead)
         submissions_cache[lead.id] = sub
         first_by = (
@@ -202,29 +218,49 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
             else ""
         )
         first_at = _fmt_dt(getattr(sub, "first_submitted_at", None) or getattr(sub, "submitted_at", None)) if sub else ""
-        ws.cell(row, 1, lead.id)
-        ws.cell(row, 2, _safe_excel_cell(lead.project.name if lead.project_id else ""))
-        ws.cell(row, 3, _safe_excel_cell(lead.product.name if lead.product_id else ""))
-        ws.cell(row, 4, _safe_excel_cell(lead.merchant.name))
-        ws.cell(row, 5, _safe_excel_cell(lead.merchant.mobile))
-        ws.cell(row, 6, _safe_excel_cell(lead.merchant.email or ""))
-        ws.cell(row, 7, _safe_excel_cell(lead.merchant.brand_name or ""))
-        ws.cell(row, 8, _safe_excel_cell(lead.merchant.city or ""))
-        ws.cell(row, 9, _safe_excel_cell(_user_label(lead.bdm)))
-        ws.cell(row, 10, _safe_excel_cell(_user_label(sub.submitted_by) if sub else ""))
-        ws.cell(row, 11, _fmt_dt(sub.submitted_at) if sub else "")
-        ws.cell(row, 12, _safe_excel_cell(first_by))
-        ws.cell(row, 13, first_at)
-        ws.cell(row, 14, _safe_excel_cell(_submission_coords_text(sub)))
-        ws.cell(row, 15, _safe_excel_cell(_submission_place_text(sub)))
-        ws.cell(row, 16, _safe_excel_cell(lead.get_status_display()))
-        ws.cell(row, 17, str(lead.follow_up_date) if lead.follow_up_date else "")
-        ws.cell(row, 18, _safe_excel_cell(lead.notes or ""))
-        ws.cell(row, 19, _fmt_dt(lead.created_at))
-        ws.cell(row, 20, _fmt_dt(lead.updated_at))
-        data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-        for i, (fid, _) in enumerate(form_cols):
-            ws.cell(row, 21 + i, _safe_excel_cell(_answer_display(data.get(fid))))
+        data = resolved_answers(lead, sub) if sub else lead.custom_data or {}
+        yield [
+            lead.id,
+            _safe_excel_cell(lead.project.name if lead.project_id else ""),
+            _safe_excel_cell(lead.product.name if lead.product_id else ""),
+            _safe_excel_cell(lead.merchant.name),
+            _safe_excel_cell(lead.merchant.mobile),
+            _safe_excel_cell(lead.merchant.email or ""),
+            _safe_excel_cell(lead.merchant.brand_name or ""),
+            _safe_excel_cell(lead.merchant.city or ""),
+            _safe_excel_cell(_user_label(lead.bdm)),
+            _safe_excel_cell(_user_label(sub.submitted_by) if sub else ""),
+            _fmt_dt(sub.submitted_at) if sub else "",
+            _safe_excel_cell(first_by),
+            first_at,
+            _safe_excel_cell(_submission_coords_text(sub)),
+            _safe_excel_cell(_submission_place_text(sub)),
+            _safe_excel_cell(lead.get_status_display()),
+            str(lead.follow_up_date) if lead.follow_up_date else "",
+            _safe_excel_cell(lead.notes or ""),
+            _fmt_dt(lead.created_at),
+            _fmt_dt(lead.updated_at),
+            *[_safe_excel_cell(_answer_display(data.get(fid))) for fid, _ in form_cols],
+        ]
+
+
+def export_leads_csv(leads, filename):
+    output = io.StringIO(newline="")
+    csv.writer(output).writerows(_lead_rows(leads, _form_columns_for_leads(leads), {}))
+    return FileResponse(io.BytesIO(output.getvalue().encode("utf-8-sig")), as_attachment=True,
+                        filename=filename, content_type="text/csv; charset=utf-8")
+
+
+def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
+    wb = Workbook()
+    ws = wb.active or wb.create_sheet("Leads")
+    ws.title = "Leads"
+    form_cols = _form_columns_for_leads(leads)
+    submissions_cache = {}
+    rows = _lead_rows(leads, form_cols, submissions_cache)
+    _style_header(ws, next(rows))
+    for values in rows:
+        ws.append(values)
 
     _autosize(ws)
 
@@ -249,8 +285,7 @@ def export_leads_xlsx(leads, filename="leads_export.xlsx", filter_summary=None):
     r = 2
     for lead in leads:
         sub = submissions_cache.get(lead.id)
-        data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-        answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or data
+        answers = resolved_answers(lead, sub)
         if not answers and sub is None:
             continue
         submitter_name = _user_label(getattr(sub, "submitted_by", None)) if sub else _user_label(lead.bdm)
@@ -424,8 +459,7 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
         r = 2
         for lead in leads:
             sub = _latest_submission(lead)
-            data = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-            answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or data
+            answers = resolved_answers(lead, sub)
             if not answers and sub is None:
                 continue
             submitter_name = _user_label(getattr(sub, "submitted_by", None)) if sub else _user_label(lead.bdm)
@@ -688,7 +722,7 @@ def export_admin_report_pdf(payload, filename=None, leads=None):
             rows = []
             for lead in filled:
                 sub = _latest_submission(lead)
-                answers = (sub.answers if sub and isinstance(sub.answers, dict) else None) or (lead.custom_data or {})
+                answers = resolved_answers(lead, sub)
                 sub_by = _user_label(sub.submitted_by) if sub else _user_label(lead.bdm)
                 sub_at = _fmt_dt(sub.submitted_at) if sub else _fmt_dt(lead.updated_at)
                 rows.append(
@@ -756,9 +790,7 @@ def export_leads_pdf(leads, filename="leads_export.pdf", filter_summary=None):
             draw_header()
         pdf.set_fill_color(248, 250, 252)
         sub = _latest_submission(lead)
-        data = (sub.answers if sub and isinstance(sub.answers, dict) else None) or (
-            lead.custom_data if isinstance(lead.custom_data, dict) else {}
-        )
+        data = resolved_answers(lead, sub)
         row = [
             lead.id,
             lead.project.name if lead.project_id else "",

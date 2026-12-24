@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
+from .form_sync import resolved_answers
 from .models import (
     AuditLog,
     BulkUploadJob,
@@ -449,6 +450,12 @@ class FormSubmissionHistorySerializer(serializers.ModelSerializer):
 
 
 class LeadSerializer(serializers.ModelSerializer):
+    custom_data = serializers.SerializerMethodField()
+
+    def get_custom_data(self, obj):
+        sub = self._latest_sub(obj)
+        return resolved_answers(obj, sub) if sub else obj.custom_data
+
     merchant_name = serializers.CharField(source="merchant.name", read_only=True)
     merchant_mobile = serializers.CharField(source="merchant.mobile", read_only=True)
     merchant_email = serializers.EmailField(source="merchant.email", read_only=True)
@@ -928,6 +935,11 @@ class CustomFormSerializer(serializers.ModelSerializer):
 
 
 class FormSubmissionSerializer(serializers.ModelSerializer):
+    answers = serializers.SerializerMethodField()
+
+    def get_answers(self, obj):
+        return resolved_answers(obj.lead, obj)
+
     lead_name = serializers.CharField(source="lead.merchant.name", read_only=True)
     submitted_by_name = serializers.SerializerMethodField()
     first_submitted_by_name = serializers.SerializerMethodField()
@@ -985,10 +997,10 @@ class FormSubmissionSerializer(serializers.ModelSerializer):
             schema = obj.custom_form.schema or []
         except Exception:
             schema = []
-        return answer_preview(obj.answers or {}, schema)
+        return answer_preview(self.get_answers(obj), schema)
 
     def get_answer_count(self, obj):
-        answers = obj.answers or {}
+        answers = self.get_answers(obj)
         return sum(1 for v in answers.values() if v not in (None, "", [], {}))
 
     def get_submission_location(self, obj):
@@ -1313,6 +1325,7 @@ class OrganizationWriteSerializer(serializers.ModelSerializer):
 
 
 class VerificationWorkSerializer(serializers.ModelSerializer):
+    merchant_profile_fields = serializers.SerializerMethodField()
     lead_name = serializers.CharField(source="lead.merchant.name", read_only=True)
     project_name = serializers.CharField(source="lead.project.name", read_only=True)
     bdm_name = serializers.SerializerMethodField()
@@ -1361,6 +1374,7 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
             "assign_notes",
             "completion_notes",
             "allow_edit",
+            "merchant_profile_fields",
             "answers",
             "answer_preview",
             "form_schema",
@@ -1372,9 +1386,17 @@ class VerificationWorkSerializer(serializers.ModelSerializer):
         read_only_fields = ["organization", "assigned_by", "completed_at", "created_at", "updated_at"]
 
     def _resolved_answers(self, obj):
-        if obj.form_submission_id and getattr(obj.form_submission, "answers", None):
-            return obj.form_submission.answers or {}
-        return (obj.lead.custom_data or {}) if obj.lead_id else {}
+        if not obj.lead_id:
+            return {}
+        if not hasattr(obj, "_answer_submission"):
+            obj._answer_submission = obj.form_submission if obj.form_submission_id else max(
+                obj.lead.form_submissions.all(), key=lambda row: (row.submitted_at, row.pk), default=None
+            )
+        return resolved_answers(obj.lead, obj._answer_submission)
+
+    def get_merchant_profile_fields(self, obj):
+        self._resolved_answers(obj)
+        return getattr(getattr(obj, "_answer_submission", None), "_merchant_profile_fields", [])
 
     def _schema(self, obj):
         form = getattr(getattr(obj.lead, "project", None), "custom_form", None)

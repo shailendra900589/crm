@@ -205,24 +205,26 @@ export function AdminPanel() {
                 <h2 className="text-sm font-bold text-slate-100">Filters and exports</h2>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <Button
-                  variant="outline"
-                  className="h-8 gap-1 border-slate-600 bg-slate-950 px-2.5 text-xs text-slate-200 hover:bg-slate-800"
-                  disabled={exporting || isFetching}
-                  onClick={async () => {
-                    setExporting(true);
-                    setDigestMsg("");
-                    try {
-                      await api.exportAdminReport(filters, "xlsx");
-                    } catch (e) {
-                      setDigestMsg(e instanceof Error ? e.message : "Excel export failed");
-                    } finally {
-                      setExporting(false);
-                    }
-                  }}
-                >
-                  <Download className="h-3.5 w-3.5" /> Excel
-                </Button>
+                {(["xlsx", "csv"] as const).map((format) => (
+                  <Button key={format}
+                    variant="outline"
+                    className="h-8 gap-1 border-slate-600 bg-slate-950 px-2.5 text-xs text-slate-200 hover:bg-slate-800"
+                    disabled={exporting || isFetching}
+                    onClick={async () => {
+                      setExporting(true);
+                      setDigestMsg("");
+                      try {
+                        await api.exportAdminReport(filters, format);
+                      } catch (e) {
+                        setDigestMsg(e instanceof Error ? e.message : "Export failed");
+                      } finally {
+                        setExporting(false);
+                      }
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" /> {format === "csv" ? "CSV" : "Excel"}
+                  </Button>
+                ))}
                 <Button
                   variant="outline"
                   className="h-8 gap-1 border-slate-600 bg-slate-950 px-2.5 text-xs text-slate-200 hover:bg-slate-800"

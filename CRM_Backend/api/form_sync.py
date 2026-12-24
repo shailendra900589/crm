@@ -101,6 +101,70 @@ def _normalize_answers_to_field_ids(answers: dict | None, schema: list) -> dict:
     return out
 
 
+def resolved_answers(lead, submission=None, form=None):
+    """Read through partial legacy photo snapshots without rewriting audit data."""
+    if submission and submission.lead_id != lead.pk:
+        submission = None
+    if submission is not None and hasattr(submission, "_display_answers"):
+        return submission._display_answers
+    form = form or (submission.custom_form if submission else project_form_for_lead(lead))
+    schema = [f for f in (form.schema if form else []) or [] if isinstance(f, dict) and f.get("field_id")]
+    result = {}
+
+    def fill(source):
+        if not isinstance(source, dict):
+            return
+        normalized = _normalize_answers_to_field_ids(source, schema)
+        # Older mobile clients also used lower_snake_case labels as keys.
+        labels = {slugify(f.get("label") or ""): f["field_id"] for f in schema}
+        ids = {f["field_id"] for f in schema}
+        for key in list(normalized):
+            if key not in ids and not parse_option_capture_key(key):
+                slug = slugify(key.replace("_", " "))
+                if slug and slug in labels:
+                    normalized.setdefault(labels[slug], normalized.pop(key))
+        # Exact IDs take precedence over any old label keys.
+        for field in schema:
+            fid = field["field_id"]
+            if fid in source:
+                normalized[fid] = source[fid]
+        for key, value in normalized.items():
+            if value not in (None, "", [], {}) and not (isinstance(value, str) and not value.strip()):
+                result.setdefault(key, value)
+
+    if submission:
+        fill(submission.answers)
+    fill(lead.custom_data)
+    if submission:
+        submission._merchant_profile_fields = []
+        # Only consult the latest intentional save, never older edits or unsubmitted photos.
+        text_ids = {f["field_id"] for f in schema if f.get("type") not in ("file", "step_break")}
+        if not text_ids.intersection(result):
+            if hasattr(submission, "_saved_snapshot"):
+                snapshot = submission._saved_snapshot
+            else:
+                snapshot = submission.history.exclude(
+                    action__in=["file_upload", "document_upload"]
+                ).order_by("-submitted_at", "-id").values_list("answers", flat=True).first()
+            fill(snapshot)
+        # A legacy photo-only record can still have an independently saved merchant.
+        if not text_ids.intersection(result):
+            merchant = lead.merchant
+            identity = {
+                "merchant name": merchant.name, "merchant contact number": merchant.mobile,
+                "merchant mobile number": merchant.mobile, "merchant mobile": merchant.mobile,
+                "mobile": merchant.mobile, "mobile number": merchant.mobile,
+                "shop name": merchant.brand_name, "city": merchant.city,
+            }
+            for field in schema:
+                label = re.sub(r"[^a-z0-9]+", " ", str(field.get("label") or "").lower()).strip()
+                if field.get("type") not in ("file", "step_break") and identity.get(label) and field["field_id"] not in result:
+                    result[field["field_id"]] = identity[label]
+                    submission._merchant_profile_fields.append(field["field_id"])
+        submission._display_answers = result
+    return result
+
+
 CAPTURE_MARK = "__date__"
 CAPTURE_KINDS = {"date", "datetime", "time"}
 

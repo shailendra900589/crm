@@ -909,7 +909,7 @@ export const api = {
     date_field?: "created" | "submitted" | "updated" | "follow_up";
     range?: string;
     q?: string;
-    format?: "xlsx" | "pdf";
+    format?: "xlsx" | "csv" | "pdf";
   }) => {
     const token = getToken();
     const fmt = opts?.format || "xlsx";
@@ -947,7 +947,7 @@ export const api = {
     a.click();
     URL.revokeObjectURL(url);
   },
-  exportAdminReport: async (filters?: AdminFilters, format: "xlsx" | "pdf" = "xlsx") => {
+  exportAdminReport: async (filters?: AdminFilters, format: "xlsx" | "csv" | "pdf" = "xlsx") => {
     const token = getToken();
     const base = buildAdminQuery(filters);
     const join = base ? "&" : "?";
@@ -1572,6 +1572,7 @@ export type PlatformSummary = {
 };
 
 export type VerificationWork = {
+  merchant_profile_fields?: string[];
   id: number;
   organization?: number | null;
   lead: number;

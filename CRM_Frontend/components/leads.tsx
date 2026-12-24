@@ -413,24 +413,26 @@ export function LeadsView() {
                       <>
                         <button type="button" className="fixed inset-0 z-10 cursor-default" aria-label="Close" onClick={() => setExportOpen(false)} />
                         <div className="absolute right-0 z-20 mt-1 w-40 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-slate-700 hover:bg-emerald-50 dark:text-slate-200 dark:hover:bg-emerald-500/10"
-                            onClick={async () => {
-                              setExportOpen(false);
-                              setExporting(true);
-                              setExportError("");
-                              try {
-                                await api.exportLeads({ ...exportOpts, format: "xlsx" });
-                              } catch (e) {
-                                setExportError(e instanceof Error ? e.message : "Excel export failed");
-                              } finally {
-                                setExporting(false);
-                              }
-                            }}
-                          >
-                            <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Excel
-                          </button>
+                          {(["xlsx", "csv"] as const).map((format) => (
+                            <button key={format}
+                              type="button"
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-slate-700 hover:bg-emerald-50 dark:text-slate-200 dark:hover:bg-emerald-500/10"
+                              onClick={async () => {
+                                setExportOpen(false);
+                                setExporting(true);
+                                setExportError("");
+                                try {
+                                  await api.exportLeads({ ...exportOpts, format: format });
+                                } catch (e) {
+                                  setExportError(e instanceof Error ? e.message : "Export failed");
+                                } finally {
+                                  setExporting(false);
+                                }
+                              }}
+                            >
+                              <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> {format === "csv" ? "CSV" : "Excel"}
+                            </button>
+                          ))}
                           <button
                             type="button"
                             className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-slate-700 hover:bg-rose-50 dark:text-slate-200 dark:hover:bg-rose-500/10"

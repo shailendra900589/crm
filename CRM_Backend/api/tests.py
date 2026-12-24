@@ -290,6 +290,64 @@ class DeepAuditRegressionTests(TestCase):
         )
         self.client = APIClient()
 
+    def test_ownly_partial_photo_snapshot_dashboard_and_downloads(self):
+        import csv
+        import io
+        from openpyxl import load_workbook
+
+        self.form_a.schema += [
+            {"field_id": "n1", "type": "text", "label": "Merchant Name"},
+            {"field_id": "p1", "type": "phone", "label": "Merchant Contact Number"},
+            {"field_id": "reviews", "type": "number", "label": "Shop Reviews 50+"},
+        ]
+        self.form_a.save()
+        self.client.force_authenticate(self.bdm_a)
+        answers = {"shop_name": "Ownly Store", "n1": "Demo Merchant", "p1": "9876543210", "reviews": 0}
+        created = self.client.post("/api/leads/submit-onboarding/", {
+            "project": self.proj_a.pk, "answers": answers,
+        }, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        pk = created.data["lead_id"]
+        photo = {"photo": "/media/shop.jpg"}
+        FormSubmission.objects.filter(lead_id=pk).update(answers=photo)
+        self.client.force_authenticate(self.admin_a)
+        def verify():
+            result = self.client.get(f"/api/verification-works/?lead={pk}")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data[0]["answers"], {**answers, **photo})
+        verify()
+        Lead.objects.filter(pk=pk).update(custom_data=photo)
+        verify()
+        recent = self.client.get(f"/api/form-submissions/recent/?project={self.proj_a.pk}")
+        self.assertEqual(recent.data["results"][0]["answers"], {**answers, **photo})
+        for route, sheets in [("leads", ["Leads", "Form Answers"]), ("admin", ["Form Submissions"])]:
+            for fmt in ("csv", "xlsx"):
+                response = self.client.get(f"/api/{route}/export/?format={fmt}&project={self.proj_a.pk}")
+                self.assertEqual(response.status_code, 200)
+                raw = b"".join(response.streaming_content)
+                if fmt == "csv":
+                    tables = [list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))]
+                else:
+                    book = load_workbook(io.BytesIO(raw))
+                    tables = [list(book[name].values) for name in sheets]
+                for table in tables:
+                    row = dict(zip(table[0], table[1]))
+                    self.assertEqual(row["Merchant Contact Number"], "9876543210")
+                    self.assertEqual(row["Shop Name"], "Ownly Store")
+                    self.assertEqual(str(row["Shop Reviews 50+"]), "0")
+                    self.assertEqual(row["Shop Photo"], photo["photo"])
+        sub = FormSubmission.objects.get(lead_id=pk)
+        self.assertEqual(sub.answers, photo)
+        sub.history.all().delete()
+        profile = self.client.get(f"/api/verification-works/?lead={pk}").data[0]
+        self.assertCountEqual(profile["merchant_profile_fields"], ["n1", "p1"])
+        self.assertEqual(profile["answers"]["p1"], "9876543210")
+        self.assertNotIn("reviews", profile["answers"])
+        Lead.objects.filter(pk=pk).update(custom_data={"merchant_contact_number": "9876543211", "Shop Name": "Old Shop"})
+        legacy = self.client.get(f"/api/verification-works/?lead={pk}").data[0]
+        self.assertEqual(legacy["answers"]["p1"], "9876543211")
+        self.assertEqual(legacy["answers"]["shop_name"], "Old Shop")
+
     def test_atomic_lead_with_answers_and_history_preservation(self):
         from api.models import FormSubmission, FormSubmissionHistory, Notification, VerificationWork
 

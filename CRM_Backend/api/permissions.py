@@ -124,6 +124,7 @@ def verification_works_for_user(user):
         "document",
         "form_submission",
         "form_submission__submitted_by",
+        "form_submission__custom_form",
     )
     if is_superadmin(user):
         return qs

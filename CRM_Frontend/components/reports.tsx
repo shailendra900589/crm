@@ -104,7 +104,7 @@ export function ReportsPage() {
     [data],
   );
 
-  const handleExport = async (fmt: "xlsx" | "pdf") => {
+  const handleExport = async (fmt: "xlsx" | "csv" | "pdf") => {
     setExporting(true);
     setExportError("");
     try {
@@ -158,9 +158,11 @@ export function ReportsPage() {
               <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
               Refresh
             </button>
-            <Button variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport("xlsx")}>
-              <Download className="h-3.5 w-3.5" /> Excel
-            </Button>
+            {(["xlsx", "csv"] as const).map((format) => (
+              <Button key={format} variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport(format)}>
+                <Download className="h-3.5 w-3.5" /> {format === "csv" ? "CSV" : "Excel"}
+              </Button>
+            ))}
             <Button variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport("pdf")}>
               <Download className="h-3.5 w-3.5" /> PDF
             </Button>

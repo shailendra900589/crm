@@ -78,7 +78,8 @@ export function VerificationQueueView() {
     enabled: canTeam,
   });
 
-  const [selected, setSelected] = useState<VerificationWork | null>(null);
+  const [selectedId, setSelected] = useState<number | null>(null);
+  const selected = works?.find((work) => work.id === selectedId);
   const [assigneeId, setAssigneeId] = useState("");
   const [assignNotes, setAssignNotes] = useState("");
   const [decisionNotes, setDecisionNotes] = useState("");
@@ -125,7 +126,7 @@ export function VerificationQueueView() {
   };
 
   const openReview = (w: VerificationWork) => {
-    setSelected(w);
+    setSelected(w.id);
     setAssigneeId("");
     setAssignNotes("");
     setDecisionNotes("");
@@ -468,7 +469,12 @@ export function VerificationQueueView() {
                       const isImg = !!resolvedUrl && /\.(jpg|jpeg|png|webp|gif|heic)(\?|$)/i.test(resolvedUrl);
                       return (
                       <div key={row.key} className="grid grid-cols-[minmax(0,42%)_1fr] gap-3 px-3 py-2 text-sm">
-                        <dt className="text-slate-500">{row.label}</dt>
+                        <dt className="text-slate-500">
+                          {row.label}
+                          {selected.merchant_profile_fields?.includes(row.key) && (
+                            <span className="block text-xs text-amber-700 dark:text-amber-300">From merchant profile</span>
+                          )}
+                        </dt>
                         <dd className="text-right font-medium text-slate-900 dark:text-slate-100">
                           {isImg ? (
                             <a href={resolvedUrl} target="_blank" rel="noreferrer" className="inline-flex flex-col items-end gap-1">

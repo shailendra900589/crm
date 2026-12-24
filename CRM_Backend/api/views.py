@@ -1512,7 +1512,7 @@ class AdminExportView(APIView):
     def get(self, request):
         if not is_admin(request.user):
             raise PermissionDenied("Only Admin can export reports.")
-        from .exports import export_admin_report_pdf, export_admin_report_xlsx
+        from .exports import export_leads_csv, export_admin_report_pdf, export_admin_report_xlsx
 
         response = AdminDashboardView().get(request)
         stamp = timezone.localdate().isoformat()
@@ -1531,6 +1531,8 @@ class AdminExportView(APIView):
             ),
         )
         leads = list(leads_qs[:5000])
+        if fmt == "csv":
+            return export_leads_csv(leads, filename=f"crm_{stamp}.csv")
         if fmt == "pdf":
             return export_admin_report_pdf(
                 response.data, leads=leads, filename=f"crm_report_{project}_{stamp}.pdf"
@@ -2074,6 +2076,7 @@ class LeadViewSet(viewsets.ModelViewSet):
         ).prefetch_related(
             "documents",
             "form_submissions",
+            "form_submissions__custom_form",
             "form_submissions__submitted_by",
             "form_submissions__first_submitted_by",
             "form_submissions__last_updated_by",
@@ -2105,13 +2108,15 @@ class LeadViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"])
     def export(self, request):
-        from .exports import export_leads_pdf, export_leads_xlsx
+        from .exports import export_leads_csv, export_leads_pdf, export_leads_xlsx
 
         qs = list(self.get_queryset()[:5000])
         project = request.query_params.get("project")
         stamp = timezone.localdate().isoformat()
         fmt = (request.query_params.get("format") or request.query_params.get("export_format") or "xlsx").lower()
         summary = _build_filter_summary(request, request.user)
+        if fmt == "csv":
+            return export_leads_csv(qs, filename=f"crm_{stamp}.csv")
         if fmt == "pdf":
             return export_leads_pdf(
                 qs, filename=f"leads_{project or 'all'}_{stamp}.pdf", filter_summary=summary
@@ -2921,7 +2926,7 @@ class LeadViewSet(viewsets.ModelViewSet):
                 mobile = normalize_mobile(answer(
                     "merchant mobile number", "merchant mobile", "merchant phone number",
                     "merchant phone", "mobile number", "mobile", "phone number", "phone",
-                    "contact number", "contact mobile number",
+                    "merchant contact number", "merchant contact no", "contact number", "contact mobile number",
                 ))
                 name = answer("merchant name", "owner name", "merchant store name", "store name", "shop name", "business name")
                 if not name or len(mobile) != 10:
