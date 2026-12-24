@@ -422,6 +422,12 @@ def _process_form_file_upload(request, field_def, upload, *, lead=None, project=
     ext = os.path.splitext(safe_name)[1].lower()
     ctype = (getattr(upload, "content_type", "") or "").lower()
     is_image = ext in IMAGE_EXTENSIONS or ctype.startswith("image/")
+    if is_image and not resolved_loc and capture_mode != "gallery":
+        from .camera_stamp import camera_stamp_location
+        recovered = camera_stamp_location(upload)
+        if recovered:
+            resolved_loc = resolve_location_details(recovered)
+            already_stamped = True
     should_stamp = is_image and not already_stamped and (capture_mode in ("camera", "live_camera") or live_only)
 
     file_obj = upload
@@ -2600,7 +2606,8 @@ class LeadViewSet(viewsets.ModelViewSet):
                 "stamped": stamped,
                 **({"location": resolved_loc} if resolved_loc else {}),
             },
-            location=resolved_loc or None,
+            # Publish inferred GPS only after the user submits the selected photo.
+            location=None if resolved_loc.get("source") == "photo_stamp_ocr" else resolved_loc or None,
         )
 
         self._save_uploaded_document(lead, field_def, field_id, path, safe_name)
@@ -3017,10 +3024,12 @@ class LeadViewSet(viewsets.ModelViewSet):
                 serializer.is_valid(raise_exception=True)
                 lead = serializer.save()
 
+                photo_location = None
                 for field_id, upload in request.FILES.items():
-                    processed, filename, *_ = _process_form_file_upload(
+                    processed, filename, file_location, *_ = _process_form_file_upload(
                         request, fields[field_id], upload, project=project
                     )
+                    photo_location = photo_location or file_location
                     path = default_storage.save(
                         f"form_uploads/{project_id}/{lead.id}/{slugify(field_id) or 'file'}/{filename}",
                         processed,
@@ -3028,7 +3037,7 @@ class LeadViewSet(viewsets.ModelViewSet):
                     saved_files.append(path)
                     answers[field_id] = request.build_absolute_uri(default_storage.url(path))
 
-                response = self._save_form_submission(request, lead, form, answers, visit_id=None)
+                response = self._save_form_submission(request, lead, form, answers, visit_id=None, photo_location=photo_location)
                 if response.status_code >= 400:
                     raise ValidationError(response.data)
                 response.data["lead_id"] = lead.id
@@ -3059,7 +3068,7 @@ class LeadViewSet(viewsets.ModelViewSet):
             return Response({"detail": errors}, status=status.HTTP_400_BAD_REQUEST)
         return self._save_form_submission(request, lead, form, dict(answers), visit_id=request.data.get("visit_id"))
 
-    def _save_form_submission(self, request, lead, form, answers, *, visit_id):
+    def _save_form_submission(self, request, lead, form, answers, *, visit_id, photo_location=None):
         # Drop collection answers if collection is disabled
         if not form.enable_collection:
             for f in form.schema or []:
@@ -3069,7 +3078,7 @@ class LeadViewSet(viewsets.ModelViewSet):
         from .form_sync import sync_lead_form_data
         from .geo import extract_location_payload, resolve_location_details
 
-        loc = resolve_location_details(extract_location_payload(request.data))
+        loc = resolve_location_details(extract_location_payload(request.data)) or photo_location or {}
         # Only bind the current user's selected uploads. Ignore discarded retakes.
         uploads = FormSubmissionHistory.objects.filter(
             lead=lead, custom_form=form, submitted_by=request.user,
@@ -3077,18 +3086,23 @@ class LeadViewSet(viewsets.ModelViewSet):
         ).order_by("-submitted_at", "-id")
         file_fields = {f["field_id"]: f for f in form.schema or [] if f.get("type") == "file" and f.get("field_id")}
         selected = []
-        pending_keys = {key for key in file_fields if answers.get(key)}
+        pending_keys = {
+            (key, url) for key in file_fields
+            for url in (answers[key] if isinstance(answers.get(key), list) else [answers.get(key)])
+            if isinstance(url, str) and url
+        }
         for event in uploads.iterator() if pending_keys else ():
             meta = event.meta or {}
             key = meta.get("field_id")
-            if key not in pending_keys or answers[key] != event.answers.get(key):
+            url = event.answers.get(key)
+            if not isinstance(url, str) or (key, url) not in pending_keys:
                 continue
             if not loc and meta.get("location"):
                 loc = dict(meta["location"])
                 loc["source"] = loc.get("source") or "photo_gps"
             if event.submission_id is None and meta.get("path"):
                 selected.append(event)
-            pending_keys.remove(key)
+            pending_keys.remove((key, url))
             if not pending_keys:
                 break
 

@@ -1079,6 +1079,53 @@ class OnboardingSubmissionTests(TestCase):
                 self.assertEqual(sub.answers["photo"], result.data["url"])
                 self.assertEqual(lead.custom_data, sub.answers)
 
+    def test_legacy_app_stamp_from_selected_photo(self):
+        import io
+        from unittest.mock import patch
+        from PIL import Image, ImageDraw
+        from .views import _build_submission_map_pins
+
+        merchant = Merchant.objects.create(project=self.project, name="Ownly Store", mobile="9876543210")
+        lead = Lead.objects.create(project=self.project, merchant=merchant, bdm=self.user)
+        img = Image.new("RGB", (680, 900), "black")
+        ImageDraw.Draw(img).rectangle((0, 700, 7, 900), fill="#f36826")
+        jpeg = io.BytesIO()
+        img.save(jpeg, "JPEG", quality=88)
+        urls = []
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory), patch(
+            "api.geo.reverse_geocode", return_value={"state": "Uttar Pradesh"}
+        ), patch("api.camera_stamp._read_line", side_effect=[
+            "Lat 26.846700° Long 80.946200°", "Lat 95.000000° Long 80.946200°",
+            "Lat 28.600000° Long 77.200000°",
+        ]):
+            for i in range(3):
+                result = self.client.post(f"/api/leads/{lead.pk}/upload-form-file/", {
+                    "field_id": "photo", "file": SimpleUploadedFile(f"shot{i}.jpg", jpeg.getvalue(), "image/jpeg"),
+                }, format="multipart")
+                self.assertEqual(result.status_code, 200, result.data)
+                urls.append(result.data["url"])
+            response = self.client.post(f"/api/leads/{lead.pk}/form_submission/", {
+                "answers": {"legacy_name": merchant.name, "legacy_phone": merchant.mobile, "photo": urls[:2]},
+            }, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            sub = FormSubmission.objects.get(lead=lead)
+            self.assertEqual(sub.location_source, "photo_stamp_ocr")
+            self.assertAlmostEqual(float(sub.latitude), 26.8467, places=4)
+            self.assertEqual(sub.history.filter(action="file_upload").count(), 2)
+            self.assertEqual(len(_build_submission_map_pins(FormSubmission.objects.all())), 1)
+
+
+            from django.core.management import call_command
+            sub.history.all().delete()
+            FormSubmission.objects.filter(pk=sub.pk).update(latitude=None, longitude=None)
+            with patch("api.camera_stamp._read_line", return_value="Lat 26.846700  Long 80.946200 "):
+                call_command("backfill_camera_gps")
+                sub.refresh_from_db()
+                self.assertIsNone(sub.latitude)
+                call_command("backfill_camera_gps", "--apply")
+                sub.refresh_from_db()
+                self.assertAlmostEqual(float(sub.longitude), 80.9462, places=4)
+
     def test_ownly_before_submit_photo_does_not_publish_or_refresh_form(self):
         import io
         from unittest.mock import patch
