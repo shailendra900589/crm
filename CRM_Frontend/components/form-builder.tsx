@@ -819,18 +819,8 @@ export function FormBuilder() {
   return (
     <div className="space-y-5">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700/80 bg-[linear-gradient(135deg,#0f172a_0%,#1e293b_55%,#0f172a_100%)] p-4 sm:p-5">
-        <div className="min-w-0">
-          <div className="inline-flex items-center gap-2 rounded-md border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-sky-300">
-            <FileText className="h-3.5 w-3.5" />
-            Form studio
-          </div>
-          <h2 className="mt-2 text-xl font-bold text-white sm:text-2xl">Build project forms</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            Add questions, then insert a <strong className="text-violet-300">step panel split</strong> where the next screen should begin.
-          </p>
-        </div>
-
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3">
+        <p className="text-xs text-slate-300">Use a step panel split to start a new screen.</p>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <select

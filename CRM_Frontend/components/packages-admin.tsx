@@ -1,5 +1,7 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Button, Input } from "@/components/ui";
 import { api, type ModuleCatalogItem, type SubscriptionPackage } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -125,23 +127,14 @@ export function PackagesAdminView() {
 
   return (
     <div className="w-full min-w-0 space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 p-4 text-white sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-300">Super Admin</p>
-            <h1 className="mt-1 text-xl font-bold sm:text-2xl">Subscription packages</h1>
-            <p className="mt-1 max-w-xl text-xs text-slate-300 sm:text-sm">
-              Set budget, trial days, and which modules each company can open after subscribe / payment.
-            </p>
-          </div>
-          <Button
-            className="h-9 gap-1.5 bg-white text-slate-900 hover:bg-slate-100"
-            onClick={() => setSelectedId("new")}
-          >
-            <Plus className="h-4 w-4" /> New package
-          </Button>
-        </div>
-      </div>
+      <PageTools>
+        <Button
+          className="h-9 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
+          onClick={() => setSelectedId("new")}
+        >
+          <Plus className="h-4 w-4" /> New package
+        </Button>
+      </PageTools>
 
       <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">

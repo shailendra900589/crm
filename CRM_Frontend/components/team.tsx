@@ -118,21 +118,6 @@ export function TeamView() {
 
   return (
     <div className="space-y-8">
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-indigo-50 to-white p-6 shadow-sm">
-        <div className="flex items-start gap-4">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100">
-            <Users className="h-6 w-6 text-indigo-600" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Team Management</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              {isAdmin
-                ? "Create teams under any manager and assign employees across the organization."
-                : "Create teams and assign employees from your reporting hierarchy."}
-            </p>
-          </div>
-        </div>
-      </section>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center gap-2">

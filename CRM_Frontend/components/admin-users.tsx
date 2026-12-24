@@ -1,5 +1,7 @@
 "use client";
 
+import { PageTools, SummaryGroup, SummaryStat } from "./page-tools";
+
 import { MonthlyTarget } from "./monthly-target";
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { api, type CreateUserData, type CrmUser, type OrgRole, type UpdateUserData } from "@/lib/api";
@@ -345,29 +347,14 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   return (
     <div className="w-full min-w-0 space-y-5">
       {isTeam ? (
-      <section className="rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 shadow-sm dark:bg-indigo-500/20">
-              <UserCog className="h-5 w-5 text-indigo-600 dark:text-indigo-300" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                My team members
-              </h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-500 dark:text-slate-400">
-                Add, update and deactivate people in your reporting line. Everyone you add reports to you or someone in your team.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label="Team size" value={stats.total} />
-            <Stat label="Active" value={stats.active} accent="text-emerald-600" />
-            <Stat label="TLs" value={orgUsers.filter((u) => u.role === "TL").length} />
-            <Stat label="BDMs" value={stats.bdms} accent="text-indigo-600" />
-          </div>
-        </div>
-      </section>
+      <PageTools>
+        <SummaryGroup>
+          <SummaryStat label="Team size" value={stats.total} />
+          <SummaryStat label="Active" value={stats.active} accent="text-emerald-400" />
+          <SummaryStat label="TLs" value={orgUsers.filter((u) => u.role === "TL").length} />
+          <SummaryStat label="BDMs" value={stats.bdms} accent="text-indigo-400" />
+        </SummaryGroup>
+      </PageTools>
       ) : summaryHost && createPortal(
         <dl aria-label="User statistics" className="grid grid-cols-4 divide-x divide-slate-700 rounded-xl border border-slate-700 bg-slate-900 py-1.5 lg:w-[320px] xl:w-[376px]">
           {[
@@ -893,14 +880,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Stat({ label, value, accent }: { label: string; value: number; accent?: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-center shadow-sm">
-      <p className={cn("text-xl font-bold", accent || "text-slate-900")}>{value}</p>
-      <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
-    </div>
-  );
-}
 
 function RoleBadge({ role }: { role: string }) {
   const colors: Record<string, string> = {

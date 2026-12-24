@@ -1,5 +1,7 @@
 "use client";
 
+import { PageTools, SummaryGroup, SummaryStat } from "./page-tools";
+
 import { LogCallForm } from "@/components/log-call";
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { api, getProjectId, onProjectChange, type CallOutcome, type Lead } from "@/lib/api";
@@ -119,30 +121,17 @@ export function FollowUpsPage() {
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-3xl border border-amber-100 bg-gradient-to-br from-amber-50 via-white to-white p-6 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900 sm:p-8">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 shadow-sm dark:bg-amber-950">
-              <CalendarClock className="h-7 w-7 text-amber-600 dark:text-amber-300" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Follow-ups Hub</h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-500">
-                Overdue, due today and next 7 days — reschedule or open the lead in one click.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <Stat label="Overdue" value={counts.overdue} accent="text-rose-600" />
-            <Stat label="Due today" value={counts.due_today} accent="text-amber-600" />
-            <Stat label="Next 7 days" value={counts.upcoming} accent="text-blue-600" />
-            <Button variant="outline" className="gap-1" onClick={() => refetch()} disabled={isFetching}>
-              <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin")} /> Refresh
-            </Button>
-          </div>
-        </div>
-      </section>
+    <div className="space-y-4">
+      <PageTools>
+        <SummaryGroup>
+          <SummaryStat label="Overdue" value={counts.overdue} accent="text-rose-400" />
+          <SummaryStat label="Due today" value={counts.due_today} accent="text-amber-400" />
+          <SummaryStat label="Next 7 days" value={counts.upcoming} accent="text-blue-400" />
+        </SummaryGroup>
+          <Button variant="outline" className="gap-1" onClick={() => refetch()} disabled={isFetching}>
+            <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin")} /> Refresh
+          </Button>
+      </PageTools>
 
       <div className="flex flex-wrap items-center gap-2">
         <TabBtn active={tab === "overdue"} onClick={() => setTab("overdue")} count={counts.overdue} danger>
@@ -354,14 +343,5 @@ function TabBtn({
         {count}
       </span>
     </button>
-  );
-}
-
-function Stat({ label, value, accent }: { label: string; value: number; accent?: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900">
-      <p className={cn("text-xl font-bold", accent || "text-slate-900")}>{value}</p>
-      <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
-    </div>
   );
 }

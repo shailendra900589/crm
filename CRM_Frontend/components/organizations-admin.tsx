@@ -1,6 +1,7 @@
 "use client";
 
-import { DashboardAction, DashboardHeading } from "@/components/dashboard-layout";
+import { PageTools } from "./page-tools";
+import { DashboardAction } from "@/components/dashboard-layout";
 
 import { Badge, Button, Input } from "@/components/ui";
 import { api, fileUrl, type Organization, type PlatformSummary } from "@/lib/api";
@@ -342,17 +343,12 @@ export function OrganizationsAdminView() {
 
   return (
     <div className="w-full min-w-0 space-y-4">
-      <DashboardHeading
-        context="Super Admin"
-        title="Platform dashboard"
-        description="Review company access, subscriptions and approvals across the platform."
-        actions={<>
+      <PageTools>
           <DashboardAction href="/admin/packages">Packages</DashboardAction>
           <Button className="min-h-10 gap-2 bg-teal-200 text-teal-950 hover:bg-white" onClick={() => setShowCreate(true)}>
             <Plus className="h-4 w-4" /> Add company
           </Button>
-        </>}
-      />
+      </PageTools>
 
       {isSuper && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">

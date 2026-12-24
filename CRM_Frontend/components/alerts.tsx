@@ -1,12 +1,13 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Badge, Button, Card } from "@/components/ui";
 import { api, getProjectId, onProjectChange } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  BellRing,
   CalendarClock,
   Copy,
   Crosshair,
@@ -68,42 +69,28 @@ export function AlertsPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50 p-6 shadow-sm sm:p-8">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
-              <BellRing className="h-7 w-7" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold text-slate-900">Ops Alerts</h1>
-              <p className="mt-1 text-sm text-slate-600">
-                Action items across follow-ups, documents, visits, and sales targets in your scope.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {counts.duplicate_groups > 0 && (
-              <Link
-                href="/duplicates"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {counts.duplicate_groups} duplicate group{counts.duplicate_groups !== 1 ? "s" : ""}
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={() => refetch()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-amber-50"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div className="space-y-4">
+      <PageTools>
+        {counts.duplicate_groups > 0 && (
+          <Link
+            href="/duplicates"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            {counts.duplicate_groups} duplicate group{counts.duplicate_groups !== 1 ? "s" : ""}
+          </Link>
+        )}
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-amber-50"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
+          Refresh
+        </button>
+      </PageTools>
+      <section aria-label="Alert counts">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[
             { label: "Total actionable", value: totalAlerts, tone: "text-amber-700 bg-amber-50 border-amber-200" },
             { label: "Overdue", value: counts.overdue_follow_ups, tone: "text-rose-700 bg-rose-50 border-rose-200" },

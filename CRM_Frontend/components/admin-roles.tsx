@@ -1,10 +1,12 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Button, Input } from "@/components/ui";
 import { api, type OrgRole, type OrgRolePage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, Save, Shield, Trash2, X } from "lucide-react";
+import { Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 const BASE_ROLES = ["Manager", "TL", "BDM", "Ops"] as const;
@@ -203,26 +205,13 @@ export function AdminRolesPage() {
 
   return (
     <div className="w-full min-w-0 space-y-4">
-      <section className="rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 sm:p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 dark:bg-indigo-500/20">
-              <Shield className="h-5 w-5 text-indigo-600 dark:text-indigo-300" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Roles & permissions</h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-500 dark:text-slate-400">
-                Create custom roles, update page access for Manager / TL / BDM / Ops, then assign roles on Users.
-              </p>
-            </div>
-          </div>
-          <Button className="gap-2 bg-indigo-600 hover:bg-indigo-700" onClick={startCreate}>
-            <Plus className="h-4 w-4" /> Create role
-          </Button>
-        </div>
+      <PageTools>
+        <Button className="gap-2 bg-indigo-600 hover:bg-indigo-700" onClick={startCreate}>
+          <Plus className="h-4 w-4" /> Create role
+        </Button>
+      </PageTools>
         {flash && <p className="mt-3 text-sm font-medium text-emerald-600">{flash}</p>}
         {error && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      </section>
 
       <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
         <aside className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900">

@@ -1,10 +1,12 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Button } from "@/components/ui";
 import { api, type PagePermissionMatrix, type PagePermissionRow } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, KeyRound, RotateCcw, Save, Shield } from "lucide-react";
+import { Check, RotateCcw, Save, Shield } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 const ROLES = ["Manager", "TL", "BDM", "Ops"] as const;
@@ -114,39 +116,25 @@ export function AdminPagePermissions() {
 
   return (
     <div className="w-full min-w-0 space-y-4">
-      <section className="rounded-xl border border-slate-700/80 bg-[linear-gradient(135deg,#0f172a_0%,#1e293b_55%,#0f172a_100%)] p-4 sm:p-5">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
-              <KeyRound className="h-3 w-3" />
-              Access control
-            </div>
-            <h2 className="mt-2 text-xl font-bold tracking-tight text-white sm:text-2xl">Page permissions</h2>
-            <p className="mt-1 max-w-xl text-xs text-slate-400 sm:text-sm">
-              Decide which CRM pages Manager, TL, BDM and Ops can open. Admin console stays Admin-only.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              disabled={!dirty || save.isPending}
-              onClick={() => data && setDraft(structuredClone(data))}
-              className="h-10 gap-1.5 border-slate-600 bg-slate-950 text-slate-200 hover:bg-slate-800"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset
-            </Button>
-            <Button
-              disabled={!dirty || save.isPending}
-              onClick={() => save.mutate()}
-              className="h-10 gap-1.5 bg-sky-500 text-slate-950 hover:bg-sky-400"
-            >
-              {savedFlash ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-              {save.isPending ? "Saving…" : savedFlash ? "Saved" : "Save permissions"}
-            </Button>
-          </div>
-        </div>
-      </section>
+      <PageTools>
+        <Button
+          variant="outline"
+          disabled={!dirty || save.isPending}
+          onClick={() => data && setDraft(structuredClone(data))}
+          className="h-10 gap-1.5 border-slate-600 bg-slate-950 text-slate-200 hover:bg-slate-800"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Reset
+        </Button>
+        <Button
+          disabled={!dirty || save.isPending}
+          onClick={() => save.mutate()}
+          className="h-10 gap-1.5 bg-sky-500 text-slate-950 hover:bg-sky-400"
+        >
+          {savedFlash ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+          {save.isPending ? "Saving…" : savedFlash ? "Saved" : "Save permissions"}
+        </Button>
+      </PageTools>
 
       <section className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900">
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-4 py-3">

@@ -1,11 +1,12 @@
 "use client";
 
+import { PageTools, SummaryGroup, SummaryStat } from "./page-tools";
+
 import { Button, Card } from "@/components/ui";
 import { api, getProjectId, onProjectChange, type LeadVisit } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CalendarDays,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -145,28 +146,15 @@ export function VisitsCalendarPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-blue-50 via-white to-white p-6 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900 sm:p-8">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-100 shadow-sm dark:bg-blue-950">
-              <CalendarDays className="h-7 w-7 text-blue-600 dark:text-blue-300" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Visit Calendar</h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-500">
-                Month view of scheduled field visits — click a day to manage visits.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label="This month" value={stats.total} />
-            <Stat label="Scheduled" value={stats.scheduled} accent="text-blue-600" />
-            <Stat label="Completed" value={stats.completed} accent="text-emerald-600" />
-            <Stat label="Today" value={stats.today} accent="text-indigo-600" />
-          </div>
-        </div>
-      </section>
+    <div className="space-y-4">
+      <PageTools>
+        <SummaryGroup>
+          <SummaryStat label="This month" value={stats.total} />
+          <SummaryStat label="Scheduled" value={stats.scheduled} accent="text-blue-400" />
+          <SummaryStat label="Completed" value={stats.completed} accent="text-emerald-400" />
+          <SummaryStat label="Today" value={stats.today} accent="text-indigo-400" />
+        </SummaryGroup>
+      </PageTools>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -370,15 +358,6 @@ export function VisitsCalendarPage() {
           </div>
         </Card>
       </div>
-    </div>
-  );
-}
-
-function Stat({ label, value, accent }: { label: string; value: number; accent?: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900">
-      <p className={cn("text-xl font-bold", accent || "text-slate-900 dark:text-slate-50")}>{value}</p>
-      <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
     </div>
   );
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { MonthlyTarget } from "./monthly-target";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { IndiaSubmissionMap } from "@/components/india-submission-map";
@@ -140,45 +142,30 @@ export function ReportsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {exportError && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
           {exportError}
         </div>
       )}
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-violet-50 via-white to-indigo-50 p-6 shadow-sm sm:p-8">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
-              <BarChart3 className="h-7 w-7" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold text-slate-900">Performance Reports</h1>
-              <p className="mt-1 text-sm text-slate-600">
-                BDM leaderboard, conversion trends, and product breakdown for your scope.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => refetch()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
-              Refresh
-            </button>
-            {(["xlsx", "csv"] as const).map((format) => (
-              <Button key={format} variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport(format)}>
-                <Download className="h-3.5 w-3.5" /> {format === "csv" ? "CSV" : "Excel"}
-              </Button>
-            ))}
-            <Button variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport("pdf")}>
-              <Download className="h-3.5 w-3.5" /> PDF
-            </Button>
-          </div>
-        </div>
-      </section>
+      <PageTools>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
+          Refresh
+        </button>
+        {(["xlsx", "csv"] as const).map((format) => (
+          <Button key={format} variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport(format)}>
+            <Download className="h-3.5 w-3.5" /> {format === "csv" ? "CSV" : "Excel"}
+          </Button>
+        ))}
+        <Button variant="outline" className="gap-1 text-xs" disabled={exporting} onClick={() => handleExport("pdf")}>
+          <Download className="h-3.5 w-3.5" /> PDF
+        </Button>
+      </PageTools>
 
       <DashboardFilters
         filters={filters}

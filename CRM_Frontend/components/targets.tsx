@@ -1,10 +1,12 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Button, Card, Input } from "@/components/ui";
 import { api, getProjectId, onProjectChange, type CreateSalesTargetData, type SalesTarget } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Crosshair, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 const MONTHS = [
@@ -102,31 +104,19 @@ export function TargetsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-teal-50 p-6 shadow-sm sm:p-8">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
-              <Crosshair className="h-7 w-7" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold text-slate-900">Sales Targets</h1>
-              <p className="mt-1 text-sm text-slate-600">
-                Goals repeat monthly until changed. Progress resets on the first of each month — progress also shows on Reports.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-emerald-50"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
-            Refresh
-          </button>
-        </div>
-
-        <div className="mt-6 flex flex-wrap gap-3">
+    <div className="space-y-4">
+      <PageTools>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-emerald-50"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
+          Refresh
+        </button>
+      </PageTools>
+      <section aria-label="Target filters">
+        <div className="flex flex-wrap gap-3">
           <select
             value={month}
             onChange={(e) => setMonth(Number(e.target.value))}
@@ -185,6 +175,7 @@ export function TargetsPage() {
             </>
           )}
         </div>
+        <p className="mt-2 text-xs text-slate-500">Targets repeat until changed. Progress resets monthly.</p>
       </section>
 
       {canManage && (

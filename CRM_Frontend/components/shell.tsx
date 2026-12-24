@@ -204,6 +204,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
     projects: isProjectDetail ? "Project Details" : "Projects",
     users: "Users",
     audit: "Audit Log",
+    verification: "Verification",
+    packages: "Subscription packages",
     profile: "Profile",
   };
 
@@ -347,8 +349,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   </h1>
                 </div>
               </div>
-              <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1">
-                <GlobalSearch />
+              <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center justify-between gap-3 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                <div className="min-w-0 flex-[1_1_14rem]"><GlobalSearch /></div>
+                <div id="workspace-tools" className="min-w-0 max-w-full empty:hidden" />
               </div>
               {usersPage && (
                 <div id="user-directory-summary" className="col-span-full row-start-3 min-w-0 empty:hidden sm:row-start-2 lg:col-span-1 lg:col-start-3 lg:row-start-1" />

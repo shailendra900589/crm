@@ -1,10 +1,12 @@
 "use client";
 
+import { PageTools, SummaryGroup, SummaryStat } from "./page-tools";
+
 import { Button, Card, Input } from "@/components/ui";
 import { api, type AuditLogEntry } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
-import { ClipboardList, RefreshCw, Search } from "lucide-react";
+import { RefreshCw, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 const ENTITY_OPTIONS = ["", "Lead", "LeadVisit", "FormSubmission", "LeadDocument", "User", "Team", "BulkUploadJob"];
@@ -42,27 +44,14 @@ export function AdminAuditPage() {
   }, [logs]);
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 p-6 text-white shadow-xl sm:p-8">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10 backdrop-blur">
-              <ClipboardList className="h-7 w-7" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight">Audit Log</h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-300">
-                Trail of lead, visit, form, user and bulk-upload activity across the CRM.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <Stat label="Events" value={stats.total} />
-            <Stat label="Actors" value={stats.users} />
-            <Stat label="Types" value={stats.types} />
-          </div>
-        </div>
-      </section>
+    <div className="space-y-4">
+      <PageTools>
+        <SummaryGroup>
+          <SummaryStat label="Events" value={stats.total} />
+          <SummaryStat label="Actors" value={stats.users} />
+          <SummaryStat label="Types" value={stats.types} />
+        </SummaryGroup>
+      </PageTools>
 
       <Card>
         <div className="flex flex-wrap items-end gap-3">
@@ -156,14 +145,5 @@ function AuditRow({ log }: { log: AuditLogEntry }) {
       </td>
       <td className="px-4 py-3 text-slate-700 dark:text-slate-200">{log.message}</td>
     </tr>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-xl bg-white/10 px-3 py-2 text-center backdrop-blur">
-      <p className="text-xl font-bold">{value}</p>
-      <p className="text-[10px] uppercase tracking-wider text-slate-300">{label}</p>
-    </div>
   );
 }

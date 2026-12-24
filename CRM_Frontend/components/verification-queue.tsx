@@ -1,5 +1,7 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { SearchableSelect } from "@/components/searchable-select";
 import { Button, Input } from "@/components/ui";
 import { api, fileUrl, getProjectId, onProjectChange, type VerificationWork } from "@/lib/api";
@@ -271,16 +273,12 @@ export function VerificationQueueView() {
   return (
     <div className="mx-auto max-w-[1480px] space-y-5 dark:[&_.relative>button.bg-white]:bg-slate-900 dark:[&_.relative>button.bg-white]:border-slate-700 dark:[&_.relative>div.absolute.bg-white]:text-slate-900">
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-100 px-5 py-5 dark:border-slate-800 sm:px-6">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">Verification</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Submission review</h1>
-            <p className="mt-1 text-sm text-slate-500">Newest submissions first · All times in IST</p>
-          </div>
-          <Button variant="outline" onClick={()=>{void refetchWorks(); void refetchSummary();}}>
-            <RotateCcw className="mr-2 h-4 w-4" /> Refresh
-          </Button>
-        </div>
+      <PageTools>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Newest submissions first · All times in IST</p>
+        <Button variant="outline" onClick={()=>{void refetchWorks(); void refetchSummary();}}>
+          <RotateCcw className="mr-2 h-4 w-4" /> Refresh
+        </Button>
+      </PageTools>
         <div className="grid grid-cols-2 divide-slate-100 sm:grid-cols-5 sm:divide-x dark:divide-slate-800">
           {[
             { k: "open", label: "Open", v: summary?.open ?? 0 },

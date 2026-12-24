@@ -339,8 +339,6 @@ export function DashboardView() {
     <div className="w-full min-w-0 space-y-4">
       <DashboardHeading
         context={<>{currentProject?.name || "Project dashboard"}{pulse ? " · Live update" : ""}</>}
-        title={isManager ? "Manager dashboard" : isTL ? "Team lead dashboard" : isBdm ? "My dashboard" : "Operations dashboard"}
-        description={isSupervisor ? "Track team performance, review follow-ups and check upcoming visits." : "Review project performance and manage your daily merchant work."}
         actions={me && <>
           {canAccessPage(me.role, "follow-ups", me.allowed_pages) && (
             <DashboardAction href="/follow-ups" primary>Follow-ups {(data.overdue_follow_ups ?? 0) > 0 ? `(${data.overdue_follow_ups} overdue)` : ""}</DashboardAction>

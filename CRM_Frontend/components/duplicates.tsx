@@ -1,10 +1,12 @@
 "use client";
 
+import { PageTools } from "./page-tools";
+
 import { Badge, Button, Card } from "@/components/ui";
 import { api, type DuplicateGroup, type Lead } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Copy, GitMerge, Phone, RefreshCw, User } from "lucide-react";
+import { CheckCircle2, GitMerge, Phone, RefreshCw, User } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -23,31 +25,19 @@ export function DuplicatesPage() {
   const extraRecords = Math.max(0, totalInGroups - merchantCount);
 
   return (
-    <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl border border-amber-500/20 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/40 p-5 shadow-sm ring-1 ring-white/5 sm:p-6 dark:from-slate-950 dark:via-slate-900 dark:to-amber-950/30">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-400/30">
-              <Copy className="h-6 w-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">Duplicate Leads</h1>
-              <p className="mt-1 max-w-xl text-sm text-slate-400">
-                Merchants with more than one lead in the same project — pick a primary and merge the rest.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="inline-flex h-10 items-center gap-1.5 self-start rounded-xl border border-white/10 bg-white/5 px-3 text-sm font-medium text-slate-200 transition hover:bg-white/10"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
-            Refresh
-          </button>
-        </div>
-
-        <div className="mt-6 grid gap-3 sm:grid-cols-3">
+    <div className="space-y-4">
+      <PageTools>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="inline-flex h-10 items-center gap-1.5 self-start rounded-xl border border-slate-600 bg-slate-900 px-3 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
+          Refresh
+        </button>
+      </PageTools>
+      <section aria-label="Duplicate groups" className="rounded-xl bg-slate-900 p-3">
+        <div className="grid gap-3 sm:grid-cols-3">
           <Stat label="Duplicate merchants" value={merchantCount} accent="text-amber-300" />
           <Stat label="Extra lead records" value={extraRecords} accent="text-orange-300" />
           <Stat label="Total in groups" value={totalInGroups} accent="text-sky-300" />

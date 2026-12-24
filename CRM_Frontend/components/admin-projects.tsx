@@ -1,12 +1,12 @@
 "use client";
 
+import { PageTools, SummaryGroup, SummaryStat } from "./page-tools";
+
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { api, type Project } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
-  FolderKanban,
   FolderPlus,
   Pencil,
   Trash2,
@@ -79,26 +79,13 @@ export function AdminProjectsPage() {
         Back to Dashboard
       </Link>
 
-      <section className="rounded-3xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-6 shadow-sm sm:p-8">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-100 shadow-sm">
-              <FolderKanban className="h-7 w-7 text-indigo-600" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900">Project Management</h2>
-              <p className="mt-1 max-w-xl text-sm text-slate-500">
-                Create projects, set brand colors, activate or deactivate onboarding pipelines.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <StatPill label="Total" value={stats.total} />
-            <StatPill label="Active" value={stats.active} accent="text-emerald-600" />
-            <StatPill label="Leads" value={stats.leads} accent="text-indigo-600" />
-          </div>
-        </div>
-      </section>
+      <PageTools>
+        <SummaryGroup>
+          <SummaryStat label="Total" value={stats.total} />
+          <SummaryStat label="Active" value={stats.active} accent="text-emerald-400" />
+          <SummaryStat label="Leads" value={stats.leads} accent="text-indigo-400" />
+        </SummaryGroup>
+      </PageTools>
 
       <Card>
         <div className="mb-5 flex items-center gap-2">
@@ -243,15 +230,6 @@ function ProjectCard({
           </Button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function StatPill({ label, value, accent }: { label: string; value: number; accent?: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-center shadow-sm">
-      <p className={cn("text-xl font-bold", accent || "text-slate-900")}>{value}</p>
-      <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
     </div>
   );
 }
