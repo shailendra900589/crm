@@ -96,10 +96,34 @@ function roleSelectValue(
   if (match) return `role:${match.id}`;
   return `base:${role || "BDM"}`;
 }
+function pageOf<T>(items: T[], requested: number, go: (page: number) => void) {
+  const pages = Math.max(1, Math.ceil(items.length / 10));
+  const current = Math.min(requested, pages);
+  const start = (current - 1) * 10;
+  const button = "rounded-lg border border-slate-300 px-3 py-1.5 font-medium hover:bg-indigo-50 disabled:opacity-40 dark:border-slate-600 dark:hover:bg-slate-800";
+  return {
+    rows: items.slice(start, start + 10),
+    footer: items.length > 10 && (
+      <nav aria-label="User pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 text-sm dark:border-slate-700">
+        <span aria-live="polite">{start + 1}-{Math.min(start + 10, items.length)} of {items.length}</span>
+        <div className="flex items-center gap-3">
+          <button className={button} disabled={current === 1} onClick={() => go(current - 1)}>Previous</button>
+          <span>{current} / {pages}</span>
+          <button className={button} disabled={current === pages} onClick={() => go(current + 1)}>Next</button>
+        </div>
+      </nav>
+    ),
+  };
+}
+
 export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   const isTeam = scope === "team";
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [page, setPage] = useState(1);
+  const [inactivePage, setInactivePage] = useState(1);
+  const [inactiveSearch, setInactiveSearch] = useState("");
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [modal, setModal] = useState<"create" | "edit" | null>(null);
@@ -109,7 +133,7 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   const [error, setError] = useState("");
   const emailEdited = useRef(false);
 
-  const { data: users = [], isLoading } = useQuery({
+  const { data: users = [], isLoading, isError: failed, refetch } = useQuery({
     queryKey: ["users", "all"],
     queryFn: () => api.users({ all: true }),
   });
@@ -185,20 +209,26 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   };
   const canSetTargets = !!me?.allowed_pages?.includes("targets");
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return orgUsers.filter((u) => {
-      if (roleFilter && u.role !== roleFilter) return false;
-      if (!q) return true;
-      return (
-        u.username.toLowerCase().includes(q) ||
-        (u.first_name || "").toLowerCase().includes(q) ||
-        (u.last_name || "").toLowerCase().includes(q) ||
-        (u.email || "").toLowerCase().includes(q) ||
-        (u.mobile_number || "").includes(q)
-      );
-    });
-  }, [orgUsers, search, roleFilter]);
+  const directory = useMemo(() => {
+    const names = new Map(projects.map((p) => [p.id, p.name]));
+    return orgUsers.map((u) => ({
+      user: u,
+      text: [u.first_name, u.last_name, u.username, u.email, u.role, u.organization_role_name,
+        u.reports_to_name, u.mobile_number, u.mobile_number?.replace(/\D/g, ""),
+        ...(u.assigned_project_ids || []).map((id) => names.get(id))].join(" ").toLowerCase(),
+    }));
+  }, [orgUsers, projects]);
+  function matches(query: string, inactive: boolean) {
+    const terms = query.trim().toLowerCase().replace(/^@/, "").split(/\s+/);
+    return directory.filter(({ user, text }) =>
+      (user.is_active_user === false) === inactive &&
+      (inactive || !roleFilter || user.role === roleFilter) &&
+      terms.every((word) => text.includes(word))
+    ).map(({ user }) => user);
+  }
+  const filtered = matches(search, false);
+  const active = pageOf(filtered, page, setPage);
+  const inactive = pageOf(matches(inactiveSearch, true), inactivePage, setInactivePage);
 
   const stats = useMemo(() => ({
     total: orgUsers.length,
@@ -241,6 +271,14 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
 
   const deactivate = useMutation({
     mutationFn: (id: number) => api.deactivateUser(id),
+    onSuccess: invalidate,
+  });
+
+  const manage = useMutation({
+    mutationFn: async ({ id, remove }: { id: number; remove: boolean }) => {
+      if (remove) await api.archiveUser(id);
+      else await api.updateUser(id, { is_active_user: true });
+    },
     onSuccess: invalidate,
   });
 
@@ -332,14 +370,14 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search users..."
-              className="w-64 pl-9"
+              type="search" aria-label="Search active users" onChange={(e) => { setPage(1); setSearch(e.target.value); }}
+              placeholder="Name, phone, email or project"
+              className="w-72 max-w-full pl-9"
             />
           </div>
           <select
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
+            aria-label="Filter by role" onChange={(e) => { setPage(1); setRoleFilter(e.target.value); }}
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
           >
             <option value="">All Roles</option>
@@ -356,6 +394,10 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
               Set targets
             </Link>
           )}
+          <button className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium dark:border-slate-600"
+            onClick={() => { setInactiveSearch(""); setInactivePage(1); manage.reset(); drawer.current?.showModal(); }}>
+            Deactivated ({stats.total - stats.active})
+          </button>
           <Button className="gap-2 bg-indigo-600 hover:bg-indigo-700" onClick={openCreate}>
             <UserPlus className="h-4 w-4" />
             {isTeam ? "Add member" : "Add User"}
@@ -363,7 +405,8 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {deactivate.error && <p role="alert" className="text-rose-500">{deactivate.error.message}</p>}
+      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <table className="w-full text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase text-slate-500">
             <tr>
@@ -376,7 +419,9 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
             </tr>
           </thead>
           <tbody>
-            {isLoading ? (
+            {failed ? (
+              <tr><td colSpan={6} className="p-6 text-center">Could not load users. <button className="underline" onClick={() => refetch()}>Retry</button></td></tr>
+            ) : isLoading ? (
               <tr><td colSpan={6} className="px-5 py-8 text-center text-slate-400">Loading...</td></tr>
             ) : !filtered.length ? (
               <tr>
@@ -384,10 +429,10 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
                   {isTeam && !orgUsers.length ? "No one reports to you yet — use Add member to build your team." : "No users found"}
                 </td>
               </tr>
-            ) : filtered.map((u) => (
+            ) : active.rows.map((u) => (
               <tr key={u.id} className="border-t border-slate-100 hover:bg-slate-50/50">
                 <td className="px-5 py-3">
-                  <p className="font-semibold text-slate-900">{u.first_name || u.username}</p>
+                  <p className="font-semibold text-slate-900">{[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username}</p>
                   <p className="text-xs text-slate-500">@{u.username}{u.mobile_number ? ` · ${u.mobile_number}` : ""}</p>
                 </td>
                 <td className="px-5 py-3">
@@ -421,10 +466,10 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
                     <button type="button" onClick={() => openEdit(u)} className="rounded-lg p-1.5 hover:bg-slate-100">
                       <Pencil className="h-4 w-4 text-slate-500" />
                     </button>
-                    {u.is_active_user !== false && (
+                    {u.role !== "Admin" && u.id !== me?.id && (
                       <button
                         type="button"
-                        onClick={() => confirm(`Deactivate ${u.username}?`) && deactivate.mutate(u.id)}
+                        disabled={deactivate.isPending} onClick={() => confirm(`Deactivate ${u.username}?`) && deactivate.mutate(u.id)}
                         className="rounded-lg px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50"
                       >
                         Deactivate
@@ -436,7 +481,36 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
             ))}
           </tbody>
         </table>
+        {active.footer}
       </div>
+
+      <dialog ref={drawer} aria-labelledby="disabled-heading"
+        className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-lg overflow-y-auto bg-white text-slate-900 shadow-2xl backdrop:bg-slate-950/50 dark:bg-slate-900 dark:text-white">
+        <div className="sticky top-0 z-10 space-y-3 border-b bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <h2 id="disabled-heading" className="text-lg font-semibold">Deactivated accounts ({stats.total - stats.active})</h2>
+            <button className="rounded-lg border px-3 py-1 text-sm" onClick={() => drawer.current?.close()}>Close</button>
+          </div>
+          <p className="text-sm text-slate-500 dark:text-slate-300">Login is disabled. {me?.role === "Admin" && "Deleting from this panel keeps all submissions and submitter details."}</p>
+          <Input type="search" aria-label="Search deactivated accounts" placeholder="Search deactivated accounts" value={inactiveSearch}
+            onChange={(e) => { setInactivePage(1); setInactiveSearch(e.target.value); }} />
+          {manage.error && <p role="alert" className="text-sm text-rose-500">{manage.error.message}</p>}
+        </div>
+        {!inactive.rows.length && <p className="p-6 text-center text-sm">No matching deactivated accounts</p>}
+        {inactive.rows.map((u) => (
+          <div key={u.id} className="space-y-2 border-b p-5 dark:border-slate-700">
+            <div className="flex items-center justify-between gap-2"><strong className="break-all">{[u.first_name,u.last_name].filter(Boolean).join(" ") || u.username}</strong><RoleBadge role={u.role} /></div>
+            <p className="break-all text-xs text-slate-500 dark:text-slate-300">@{u.username} {u.mobile_number}</p>
+            {u.role !== "Admin" && <div className="flex gap-3 text-sm font-medium">
+              <button className="rounded-lg bg-emerald-700 px-3 py-2 text-white" disabled={manage.isPending}
+                onClick={() => confirm(`Restore login for ${u.username}?`) && manage.mutate({id:u.id, remove:false})}>Activate</button>
+              {me?.role === "Admin" && <button className="rounded-lg px-3 py-2 text-rose-600 dark:text-rose-400" disabled={manage.isPending}
+                onClick={() => confirm(`Remove ${u.username} from the directory? You cannot restore login from this panel afterward. All CRM records and attribution will remain.`) && manage.mutate({id:u.id, remove:true})}>Delete from panel</button>}
+            </div>}
+          </div>
+        ))}
+        {inactive.footer}
+      </dialog>
 
       {modal === "create" && (
         <UserModal

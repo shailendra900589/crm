@@ -626,6 +626,7 @@ export const api = {
     request<CrmUser>("/api/users/", { method: "POST", body: JSON.stringify(data) }),
   updateUser: (id: number, data: UpdateUserData) =>
     request<CrmUser>(`/api/users/${id}/`, { method: "PATCH", body: JSON.stringify(data) }),
+  archiveUser: (id: number) => request<void>(`/api/users/${id}/archive/`, { method: "POST" }),
   deactivateUser: (id: number) => request<void>(`/api/users/${id}/`, { method: "DELETE" }),
 
   leads: (opts?: {

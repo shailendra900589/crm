@@ -222,6 +222,7 @@ class User(AbstractUser):
     )
     mobile_number = models.CharField(max_length=15, blank=True)
     is_active_user = models.BooleanField(default=True)
+    directory_removed_at = models.DateTimeField(null=True, blank=True, editable=False)
     hrms_user_id = models.CharField(max_length=64, blank=True, db_index=True)
     can_edit_leads = models.BooleanField(
         default=True,

@@ -24,7 +24,7 @@ def selected_paths(sub):
             if "/" + prefix not in "/" + path:
                 continue
             filename = path.split("/")[-1]
-            if path.endswith(prefix + filename) and filename.lower().endswith((".jpg", ".jpeg")) and "\\" not in filename:
+            if path.endswith(prefix + filename) and filename.lower().endswith((".jpg", ".jpeg", ".webp")) and "\\" not in filename:
                 yield prefix + filename
 
 

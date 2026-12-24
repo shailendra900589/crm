@@ -843,13 +843,15 @@ class OrganizationViewSet(viewsets.ModelViewSet):
                 if not existing and email:
                     existing = User.objects.filter(organization=org, email__iexact=email).first()
 
+                if existing and existing.directory_removed_at:
+                    continue
                 if existing:
                     existing.first_name = first or existing.first_name
                     existing.last_name = last or existing.last_name
                     existing.mobile_number = phone or existing.mobile_number
                     existing.hrms_user_id = hrms_id or existing.hrms_user_id
                     # Keep role updates soft: only fill when still Ops default from older syncs? skip — don't clobber
-                    existing.is_active_user = True
+                    # HR sync must not restore disabled logins.
                     existing.save()
                     crm_user = existing
                     updated += 1

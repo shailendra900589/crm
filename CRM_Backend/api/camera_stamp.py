@@ -24,7 +24,7 @@ def camera_stamp_location(upload):
         upload.seek(0)
         with Image.open(upload) as photo:
             w, h = photo.size
-            if photo.format != "JPEG" or w * h > 16000000 or min(w, h) < 340:
+            if photo.format not in ("JPEG", "WEBP") or w * h > 16000000 or min(w, h) < 340:
                 return {}
             unit = min(w, h) / 34
             # Match the orange left border before running OCR on any document.

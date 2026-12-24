@@ -458,6 +458,11 @@ def _process_form_file_upload(request, field_def, upload, *, lead=None, project=
             safe_name = jpeg_name
             stamped = True
 
+    if is_image:
+        from .image_uploads import compact_image
+        converted = compact_image(file_obj, safe_name)
+        if converted:
+            file_obj, safe_name = converted, converted.name
     return file_obj, safe_name, resolved_loc, stamped, (capture_mode or ("camera" if live_only else "file"))
 
 
@@ -3447,7 +3452,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return User.objects.none()
 
         if is_company_admin(actor):
-            if self.action in ("retrieve", "update", "partial_update", "destroy") or self.request.query_params.get("all") == "1":
+            if self.action in ("retrieve", "update", "partial_update", "destroy", "archive") or self.request.query_params.get("all") == "1":
                 qs = User.objects.all().prefetch_related("assigned_projects")
             else:
                 qs = User.objects.filter(is_active_user=True).prefetch_related("assigned_projects")
@@ -3456,6 +3461,11 @@ class UserViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(organization_id=actor.organization_id)
         else:
             qs = users_for_user(actor).prefetch_related("assigned_projects")
+
+        if self.action != "retrieve":
+            qs = qs.filter(directory_removed_at__isnull=True)
+        if self.action in ("archive", "update", "partial_update", "destroy"):
+            qs = User.objects.filter(pk__in=qs.values("pk"), directory_removed_at__isnull=True).select_for_update()
 
         role = self.request.query_params.get("role")
         if role and role != User.Role.SUPERADMIN:
@@ -3476,10 +3486,10 @@ class UserViewSet(viewsets.ModelViewSet):
         if project_id:
             if not user_can_access_project(actor, project_id):
                 return qs.none()
-            qs = qs.filter(
+            qs = qs.filter(pk__in=User.objects.filter(
                 Q(assigned_projects__id=project_id)
                 | Q(reports_to__assigned_projects__id=project_id)
-            ).distinct()
+            ).values("pk"))
         q = (self.request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(
@@ -3519,6 +3529,25 @@ class UserViewSet(viewsets.ModelViewSet):
         self.perform_create(serializer)
         return Response(UserSerializer(serializer.instance).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def archive(self, request, pk=None):
+        from .audit import log_audit
+        target = self.get_object()
+        if (not is_company_admin(request.user) or not can_deactivate_user(request.user, target)
+                or target.organization_id != request.user.organization_id):
+            raise PermissionDenied("Only a company admin can remove a deactivated account.")
+        if target.is_active_user:
+            raise ValidationError({"detail": "Deactivate the user first."})
+        # Keep the identity and every FK, including submitter and reporting hierarchy.
+        target.directory_removed_at = timezone.now()
+        target.is_active = False
+        target.save(update_fields=["directory_removed_at", "is_active"])
+        log_audit(request.user, action="user.archived", entity_type="User", entity_id=target.pk,
+                  message=f"Removed from user directory: {target.username}")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
@@ -3582,6 +3611,7 @@ class UserViewSet(viewsets.ModelViewSet):
             message=f"User deactivated: {instance.username}",
         )
 
+    @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         self.perform_destroy(instance)

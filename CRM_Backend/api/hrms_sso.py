@@ -117,7 +117,11 @@ def resolve_crm_user(payload: dict[str, Any], *, auto_provision: bool = True) ->
     email = (payload.get("email") or "").strip()
     phone = (payload.get("phone") or "").strip()
 
-    qs = User.objects.filter(is_active=True)
+    from django.db.models import Q
+    disabled = User.objects.filter(Q(is_active=False) | Q(is_active_user=False) | Q(directory_removed_at__isnull=False))
+    if hrms_uid and disabled.filter(hrms_user_id=hrms_uid).exists():
+        raise ValueError("This CRM account is disabled.")
+    qs = User.objects.filter(is_active=True, is_active_user=True, directory_removed_at__isnull=True)
     if hrms_uid:
         user = qs.filter(hrms_user_id=hrms_uid).first()
         if user:
@@ -126,6 +130,12 @@ def resolve_crm_user(payload: dict[str, Any], *, auto_provision: bool = True) ->
     org = None
     if company_id:
         org = Organization.objects.filter(hrms_company_id=company_id).first()
+
+    if org:
+        blocked = disabled.filter(organization=org)
+        if ((username and blocked.filter(username__iexact=username).exists())
+                or (email and blocked.filter(email__iexact=email).exists())):
+            raise ValueError("This CRM account is disabled.")
 
     if org and username:
         user = qs.filter(organization=org, username__iexact=username).first()

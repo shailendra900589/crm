@@ -1079,6 +1079,48 @@ class OnboardingSubmissionTests(TestCase):
                 self.assertEqual(sub.answers["photo"], result.data["url"])
                 self.assertEqual(lead.custom_data, sub.answers)
 
+    def test_directory_removal_keeps_submission_and_webp(self):
+        import io
+        from PIL import Image
+        from django.core.files.storage import default_storage
+        from urllib.parse import urlsplit
+        img = io.BytesIO()
+        Image.new("RGB", (2400, 1800), "navy").save(img, "JPEG")
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            result = self.submit(photo=SimpleUploadedFile("store.jpg", img.getvalue(), "image/jpeg"))
+            self.assertEqual(result.status_code, 201, result.data)
+            sub = FormSubmission.objects.get()
+            path = urlsplit(sub.answers["photo"]).path.split("/media/")[-1]
+            self.assertTrue(path.endswith(".webp"))
+            with default_storage.open(path) as fh:
+                self.assertLess(fh.size, len(img.getvalue()))
+                with Image.open(fh) as image:
+                    self.assertEqual(image.format, "WEBP")
+                    self.assertEqual(image.size, (1600, 1200))
+            admin = User.objects.create_user(username="directory-admin", role=User.Role.ADMIN,
+                                             organization=self.user.organization)
+            url = f"/api/users/{self.user.pk}/"
+            self.client.force_authenticate(admin)
+            self.assertEqual(self.client.post(url + "archive/").status_code, 400)
+            self.assertEqual(self.client.delete(url).status_code, 204)
+            self.assertEqual(self.client.patch(url, {"is_active_user": True}, format="json").status_code, 200)
+            self.user.refresh_from_db()
+            self.assertTrue(self.user.is_active and self.user.is_active_user)
+            self.assertEqual(self.client.delete(url).status_code, 204)
+            self.assertEqual(self.client.post(url + "archive/").status_code, 204)
+            self.assertEqual(self.client.patch(url, {"is_active_user": True}, format="json").status_code, 404)
+            self.assertNotIn(self.user.pk, [u["id"] for u in self.client.get("/api/users/?all=1").data])
+            sub.refresh_from_db()
+            self.assertEqual(sub.submitted_by.username, "onboarding-user")
+            self.assertEqual(sub.answers["legacy_name"], "Demo Store")
+            self.assertTrue(default_storage.exists(path))
+            self.assertTrue(sub.history.filter(submitted_by=self.user).exists())
+            from .hrms_sso import resolve_crm_user
+            User.objects.filter(pk=self.user.pk).update(hrms_user_id="demo-locked")
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                resolve_crm_user({"hrms_user_id": "demo-locked", "username": self.user.username})
+
+
     def test_legacy_app_stamp_from_selected_photo(self):
         import io
         from unittest.mock import patch

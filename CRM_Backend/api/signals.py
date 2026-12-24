@@ -170,3 +170,22 @@ def broadcast_change(sender, instance, **kwargs):
         },
         organization_id=_instance_org_id(instance),
     )
+
+from django.db.models.signals import pre_save
+from .models import LeadDocument, OrganizationDocument
+
+
+@receiver(pre_save, sender=OrganizationDocument)
+@receiver(pre_save, sender=LeadDocument)
+def compress_document_images(sender, instance, **kwargs):
+    from .image_uploads import compact_image
+    fields = ("file",) if sender is OrganizationDocument else ("gst_file", "pan_file", "cheque_file")
+    for field in fields:
+        value = getattr(instance, field)
+        if not value or value._committed or not value.name.lower().endswith(
+            (".jpeg", ".jpg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tiff")
+        ):
+            continue
+        converted = compact_image(value.file, value.name)
+        if converted:
+            setattr(instance, field, converted)
