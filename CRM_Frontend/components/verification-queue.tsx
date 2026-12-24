@@ -1,12 +1,13 @@
 "use client";
 
-import { Badge, Button, Input } from "@/components/ui";
+import { SearchableSelect } from "@/components/searchable-select";
+import { Button, Input } from "@/components/ui";
 import { api, fileUrl, getProjectId, onProjectChange, type VerificationWork } from "@/lib/api";
 import { formatCoordPair } from "@/lib/geo";
 import { parseOptionCaptureKey } from "@/lib/form-fields";
 import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ClipboardCheck, ExternalLink, MapPin, Play, RotateCcw, Search, UserPlus, X, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, MapPin, Play, RotateCcw, Search, UserPlus, X, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
@@ -18,7 +19,7 @@ export function VerificationQueueView() {
     queryFn: api.verificationSummary,
     refetchInterval: 15_000,
   });
-  const [filter, setFilter] = useState<"open" | "mine" | "all">("open");
+  const [filter, setFilter] = useState<"open" | "mine" | "all" | "done" | "rejected">("open");
   const [projectFilter, setProjectFilter] = useState(() =>
     me?.role === "Admin" || me?.role === "SuperAdmin" ? "" : (getProjectId() || ""),
   );
@@ -50,10 +51,19 @@ export function VerificationQueueView() {
     queryFn: () => api.teams(projectFilter ? { project: projectFilter } : undefined),
     enabled: canTeam,
   });
-  const { data: works, isLoading, refetch: refetchWorks } = useQuery({
-    queryKey: ["verification-works", filter, projectFilter, teamFilter, bdmFilter, submittedByFilter, dateField, fromDate, toDate, rangeFilter, searchQ],
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(15);
+  const [offset, setOffset] = useState(0);
+  const [checked, check] = useState<Set<number>>(new Set());
+  const [notice, notify] = useState("");
+  const scope = JSON.stringify([filter, projectFilter, teamFilter, bdmFilter, submittedByFilter, dateField, fromDate, toDate, rangeFilter, searchQ, size]);
+  useEffect(() => { setPage(1); notify(""); }, [scope]);
+  useEffect(() => { check(new Set()); setOffset(0); }, [scope, page]);
+  const { data: works, isLoading, error: listError, refetch: refetchWorks } = useQuery({
+    queryKey: ["verification-works", scope, page],
     queryFn: () =>
       api.verificationWorks({
+        page, page_size: size, status: filter === "done" || filter === "rejected" ? filter : undefined,
         ...(filter === "mine" ? { mine: true } : filter === "open" ? { open: true } : {}),
         project: projectFilter || "",
         team: teamFilter || undefined,
@@ -65,7 +75,8 @@ export function VerificationQueueView() {
         range: rangeFilter || undefined,
         q: searchQ || undefined,
       }),
-    refetchInterval: 15_000,
+    refetchInterval: size > 500 ? 60000 : 15000,
+    gcTime: 0,
   });
   const { data: assignees } = useQuery({
     queryKey: ["verification-assignees"],
@@ -79,14 +90,38 @@ export function VerificationQueueView() {
   });
 
   const [selectedId, setSelected] = useState<number | null>(null);
-  const selected = works?.find((work) => work.id === selectedId);
+  const {data: selected, error: detailError} = useQuery({
+    queryKey: ["verification-detail", selectedId],
+    queryFn: () => api.verificationWork(selectedId!),
+    enabled: selectedId !== null,
+    refetchInterval: 15000,
+    gcTime: 0,
+  });
   const [assigneeId, setAssigneeId] = useState("");
   const [assignNotes, setAssignNotes] = useState("");
   const [decisionNotes, setDecisionNotes] = useState("");
   const [allowEdit, setAllowEdit] = useState(true);
 
   const canAssign = !!me && ["Admin", "SuperAdmin", "Manager", "TL"].includes(me.role);
-  const list = useMemo(() => works || [], [works]);
+  const list = useMemo(() => works?.results || [], [works]);
+  const count = works?.count ?? 0;
+  const pages = Math.max(1, Math.ceil(count / size));
+  const current = works?.page ?? page;
+  useEffect(() => { if (works && works.page !== page) setPage(works.page); }, [works, page]);
+  const start = Math.max(0, Math.min(Math.floor(offset / 68) - 4, list.length - 1));
+  const time = useMemo(() => new Intl.DateTimeFormat("en-IN", {
+    day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", timeZone:"Asia/Kolkata",
+  }), []);
+  const bulk = useMutation({
+    mutationFn: ({ids, decision, notes}: {ids:number[]; decision:string; notes:string}) => api.decideMany(ids, decision, notes),
+    onSuccess: ({updated}) => {
+      notify(updated.toLocaleString("en-IN") + " records updated");
+      check(new Set());
+      for (const key of ["verification-works","verification-summary","verification-detail","leads","admin-dashboard"])
+        qc.invalidateQueries({queryKey:[key]});
+    },
+    onError: (error: Error) => notify(error.message),
+  });
 
   const assign = useMutation({
     mutationFn: () =>
@@ -124,6 +159,28 @@ export function VerificationQueueView() {
     if (canAssign) return true;
     return w.assigned_to === me?.id && ["assigned", "in_progress", "reopened"].includes(w.status);
   };
+
+  const eligible = list.filter(w => canAssign || canDecide(w));
+  const picked = eligible.filter(w => checked.has(w.id));
+  const pending = picked.filter(canDecide);
+  const closed = picked.filter(w => !canDecide(w));
+  const run = (rows: VerificationWork[], decision: "done" | "rejected" | "reopened") => {
+    const action = {done:"Approve", rejected:"Reject", reopened:"Move to pending"}[decision];
+    const notes = decision === "rejected" ? window.prompt("Rejection note (optional)") : "";
+    if (notes === null || !window.confirm(action + " · " + rows.length + " eligible record(s)?")) return;
+    notify("");
+    bulk.mutate({ids: rows.map(w => w.id), decision, notes});
+  };
+  const pager = (
+    <div className="flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
+      <span>{count ? (current-1)*size+1 : 0}–{(current-1)*size+list.length} of {count.toLocaleString("en-IN")} submissions</span>
+      {count > size && <div className="flex items-center gap-3">
+        <Button variant="outline" disabled={current <= 1} onClick={() => setPage(current-1)}>Previous</Button>
+        <span>Page {current} of {pages}</span>
+        <Button variant="outline" disabled={current >= pages} onClick={() => setPage(current+1)}>Next</Button>
+      </div>}
+    </div>
+  );
 
   const openReview = (w: VerificationWork) => {
     setSelected(w.id);
@@ -167,15 +224,17 @@ export function VerificationQueueView() {
   };
 
   return (
-    <div className="mx-auto max-w-[1080px] space-y-5">
+    <div className="mx-auto max-w-[1480px] space-y-5 dark:[&_.relative>button.bg-white]:bg-slate-900 dark:[&_.relative>button.bg-white]:border-slate-700 dark:[&_.relative>div.absolute.bg-white]:text-slate-900">
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-100 px-5 py-5 dark:border-slate-800 sm:px-6">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">Verification</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Desk</h1>
-            <p className="mt-1 text-sm text-slate-500">Review a submission, approve it, or assign it to Ops.</p>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Submission review</h1>
+            <p className="mt-1 text-sm text-slate-500">Newest submissions first · All times in IST</p>
           </div>
-          <ClipboardCheck className="hidden h-8 w-8 text-slate-300 dark:text-slate-600 sm:block" />
+          <Button variant="outline" onClick={()=>{void refetchWorks(); void refetchSummary();}}>
+            <RotateCcw className="mr-2 h-4 w-4" /> Refresh
+          </Button>
         </div>
         <div className="grid grid-cols-2 divide-slate-100 sm:grid-cols-5 sm:divide-x dark:divide-slate-800">
           {[
@@ -196,7 +255,7 @@ export function VerificationQueueView() {
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-2">
           {([
-            ["open", "Needs action"],
+            ["open", "Pending"], ["done", "Approved"], ["rejected", "Rejected"],
             ["mine", "Assigned to me"],
             ["all", "All"],
           ] as const).map(([key, label]) => (
@@ -235,64 +294,23 @@ export function VerificationQueueView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-          <select
-            value={projectFilter}
-            onChange={(e) => { setProjectFilter(e.target.value); setTeamFilter(""); }}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="">All projects</option>
-            {projects.filter((p) => p.is_active).map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-          {canTeam && (
-            <>
-              <select
-                value={teamFilter}
-                onChange={(e) => setTeamFilter(e.target.value)}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="">All teams</option>
-                {teams.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name}</option>
-                ))}
-              </select>
-              <select
-                value={bdmFilter}
-                onChange={(e) => setBdmFilter(e.target.value)}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="">All BDMs</option>
-                {allUsers
-                  .filter((u) => ["BDM", "TL", "Manager"].includes(u.role))
-                  .filter((u) => {
-                    const t = teams.find((x) => String(x.id) === teamFilter);
-                    return !t || !t.members.length || t.members.includes(u.id);
-                  })
-                  .map((u) => (
-                    <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
-                  ))}
-              </select>
-              <select
-                value={submittedByFilter}
-                onChange={(e) => setSubmittedByFilter(e.target.value)}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="">Submitted by</option>
-                {allUsers.map((u) => (
-                  <option key={u.id} value={u.id}>{u.first_name || u.username}</option>
-                ))}
-              </select>
-            </>
-          )}
-          <select
-            value={dateField}
-            onChange={(e) => setDateField(e.target.value as "submitted" | "created")}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="submitted">Submitted date</option>
-            <option value="created">Queued date</option>
-          </select>
+          <SearchableSelect className="w-48" placeholder="All projects" value={projectFilter}
+            onChange={v => {setProjectFilter(v); setTeamFilter(""); setBdmFilter("");}}
+            options={[{value:"",label:"All projects"}, ...projects.filter(p=>p.is_active).map(p=>({value:String(p.id),label:p.name}))]} />
+          {canTeam && <>
+            <SearchableSelect className="w-44" placeholder="All teams" value={teamFilter}
+              onChange={v=>{setTeamFilter(v);setBdmFilter("");}}
+              options={[{value:"",label:"All teams"}, ...teams.map(t=>({value:String(t.id),label:t.name}))]} />
+            <SearchableSelect className="w-44" placeholder="All BDMs" value={bdmFilter} onChange={setBdmFilter}
+              options={[{value:"",label:"All BDMs"}, ...allUsers.filter(u=>["BDM","TL","Manager"].includes(u.role)).filter(u=>{
+                const team = teams.find(t=>String(t.id)===teamFilter);
+                return !team?.members.length || team.members.includes(u.id);
+              }).map(u=>({value:String(u.id),label:u.first_name || u.username,description:u.username}))]} />
+            <SearchableSelect className="w-48" placeholder="Submitted by" value={submittedByFilter} onChange={setSubmittedByFilter}
+              options={[{value:"",label:"Submitted by"}, ...allUsers.map(u=>({value:String(u.id),label:u.first_name || u.username,description:u.username}))]} />
+          </>}
+          <SearchableSelect className="w-48" value={dateField} onChange={v=>setDateField(v==="created"?"created":"submitted")}
+            options={[{value:"submitted",label:"Submitted date"},{value:"created",label:"Queued date"}]} />
           {(["today", "7d", "this_month"] as const).map((rk) => (
             <button
               key={rk}
@@ -346,65 +364,57 @@ export function VerificationQueueView() {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        {isLoading ? (
-          <div className="h-40 animate-pulse bg-slate-50 dark:bg-slate-800" />
-        ) : list.length === 0 ? (
-          <div className="px-5 py-12 text-center">
-            <p className="text-sm text-slate-500">Nothing in this queue.</p>
-            <button
-              type="button"
-              className="mt-3 text-xs font-semibold text-slate-700 underline dark:text-slate-300"
-              onClick={() => {
-                void refetchSummary();
-                void refetchWorks();
-              }}
-            >
-              Refresh
-            </button>
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="flex items-center gap-2 text-xs">Rows per page
+            <SearchableSelect className="w-32" value={String(size)} onChange={v=>setSize(Number(v)||15)}
+              options={[15,25,50,100,250,500,1000,2500,5000,10000].map(n=>({value:String(n),label:String(n)}))} />
           </div>
-        ) : (
-          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-            {list.map((w) => (
-              <li key={w.id} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-50">{w.title}</p>
-                    <Badge
-                      status={w.status === "done" ? "approved" : w.status === "rejected" ? "rejected" : "pending"}
-                      label={w.status === "done" ? "Approved" : w.status_display || w.status}
-                    />
+          {pager}
+        </div>
+        {picked.length > 0 && <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 bg-sky-50 p-3 text-sm dark:border-slate-700 dark:bg-sky-950">
+          <strong>{picked.length} selected</strong>
+          <Button disabled={!pending.length || bulk.isPending} onClick={()=>run(pending,"done")}>Approve ({pending.length})</Button>
+          <Button variant="danger" disabled={!pending.length || bulk.isPending} onClick={()=>run(pending,"rejected")}>Reject ({pending.length})</Button>
+          {canAssign && <Button variant="outline" disabled={!closed.length || bulk.isPending} onClick={()=>run(closed,"reopened")}>Move to pending ({closed.length})</Button>}
+          <button onClick={()=>check(new Set())}>Clear selection</button>
+        </div>}
+        {notice && <p role="status" className="p-3 text-sm">{notice}</p>}
+        {selectedId && !selected && <p className="p-3 text-sm">{detailError?.message || "Loading submission…"} <button onClick={()=>setSelected(null)}>Close</button></p>}
+        {isLoading || listError || !count ? <p className="p-10 text-center text-sm">{listError?.message || (isLoading ? "Loading submissions…" : "No matching submissions")}</p> :
+        <div key={scope+":"+current} className="max-h-[650px] overflow-auto" onScroll={e=>setOffset(e.currentTarget.scrollTop)}>
+          <div className="min-w-[1080px]">
+            <div className="sticky top-0 z-10 grid grid-cols-[36px_1.15fr_1.3fr_1.3fr_1fr_1fr_110px_145px] items-center gap-3 bg-slate-100 px-4 py-3 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <input type="checkbox" aria-label="Select all eligible records on this page" title="Select all on this page" disabled={!eligible.length}
+                ref={el=>{if(el) el.indeterminate=!!picked.length && picked.length<eligible.length;}}
+                checked={!!eligible.length && picked.length===eligible.length}
+                onChange={e=>check(new Set(e.target.checked ? eligible.map(w=>w.id) : []))} />
+              <span>Submitted ↓ · IST</span><span>Merchant</span><span>Project</span><span>Submitted by</span><span>Assigned to</span><span>Status</span><span className="text-right">Actions</span>
+            </div>
+            <div style={{height:list.length*68, position:"relative"}}>
+              {list.slice(start,start+20).map((w,i)=>{
+                const date=w.submitted_at ? time.format(new Date(w.submitted_at)) : "";
+                const status=({done:"Approved",rejected:"Rejected",in_progress:"In progress",assigned:"Assigned",open:"Pending",reopened:"Pending"} as Record<string,string>)[w.status];
+                return <div key={w.id} style={{top:(start+i)*68}} className={cn("absolute inset-x-0 grid h-[68px] grid-cols-[36px_1.15fr_1.3fr_1.3fr_1fr_1fr_110px_145px] items-center gap-3 border-b border-slate-100 px-4 text-sm hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800",checked.has(w.id)&&"bg-sky-50 dark:bg-sky-950")}>
+                  <input type="checkbox" aria-label={"Select "+w.lead_name} disabled={!canAssign && !canDecide(w)} checked={checked.has(w.id)}
+                    onChange={e=>{const next=new Set(checked); if(e.target.checked)next.add(w.id);else next.delete(w.id);check(next);}} />
+                  <span className="text-xs tabular-nums">{date || "Not submitted"}</span>
+                  <Link className="truncate font-semibold hover:underline" title={w.lead_name} href={`/leads?lead=${w.lead}`}>{w.lead_name}</Link>
+                  <span className="truncate" title={w.project_name}>{w.project_name}</span>
+                  <span className="truncate" title={w.submitted_by_name || ""}>{w.submitted_by_name || "—"}</span>
+                  <span className="truncate text-slate-500 dark:text-slate-400">{w.assigned_to_name || "Unassigned"}</span>
+                  <span className={cn("w-fit rounded-full px-2 py-1 text-xs font-semibold",w.status==="done"?"bg-emerald-100 text-emerald-800":w.status==="rejected"?"bg-rose-100 text-rose-800":"bg-amber-100 text-amber-900")}>{status}</span>
+                  <div className="flex justify-end gap-3 text-xs font-semibold">
+                    {canDecide(w) && <button className="text-emerald-700 dark:text-emerald-400" disabled={bulk.isPending} onClick={()=>run([w],"done")}>Approve</button>}
+                    <button className="text-blue-700 dark:text-blue-300" onClick={()=>openReview(w)}>Review</button>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {w.lead_name} · {w.project_name || "—"}
-                    {(w.submitted_by_name || w.bdm_name) ? ` · Submitted by ${w.submitted_by_name || w.bdm_name}` : ""}
-                    {w.submitted_at ? ` (${new Date(w.submitted_at).toLocaleString()})` : ""}
-                    {w.assigned_to_name ? ` · Assigned: ${w.assigned_to_name}` : " · Unassigned"}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  {canDecide(w) && (
-                    <Button
-                      className="h-8 gap-1.5 bg-emerald-600 px-3 text-xs hover:bg-emerald-700"
-                      disabled={act.isPending}
-                      onClick={() => act.mutate({ id: w.id, action: "complete" })}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Approve
-                    </Button>
-                  )}
-                  <Link href={`/leads?lead=${w.lead}`} className="inline-flex h-8 items-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
-                    Open lead
-                  </Link>
-                  <Button variant="outline" className="h-8 px-3 text-xs" onClick={() => openReview(w)}>
-                    Review
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+                </div>;
+              })}
+            </div>
+          </div>
+        </div>}
+        {count>size && <div className="p-4">{pager}</div>}
+      </section>
 
       {selected && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-3 sm:items-center" onClick={() => setSelected(null)}>
@@ -420,9 +430,9 @@ export function VerificationQueueView() {
                   {(selected.submitted_by_name || selected.bdm_name)
                     ? ` · Submitted by ${selected.submitted_by_name || selected.bdm_name}`
                     : ""}
-                  {selected.submitted_at ? ` · ${new Date(selected.submitted_at).toLocaleString()}` : ""}
+                  {selected.submitted_at ? ` · ${time.format(new Date(selected.submitted_at)) + " IST"}` : ""}
                   {selected.first_submitted_by_name && selected.first_submitted_by_name !== selected.submitted_by_name
-                    ? ` (First: ${selected.first_submitted_by_name}${selected.first_submitted_at ? ` @ ${new Date(selected.first_submitted_at).toLocaleString()}` : ""})`
+                    ? ` (First: ${selected.first_submitted_by_name}${selected.first_submitted_at ? ` @ ${time.format(new Date(selected.first_submitted_at)) + " IST"}` : ""})`
                     : ""}
                   {" · "}
                   {selected.status === "done" ? "Approved" : selected.status_display}
@@ -500,18 +510,8 @@ export function VerificationQueueView() {
               {canAssign && ["open", "reopened", "assigned"].includes(selected.status) && (
                 <div className="space-y-2.5 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Assign</p>
-                  <select
-                    value={assigneeId}
-                    onChange={(e) => setAssigneeId(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-950"
-                  >
-                    <option value="">Select Ops / team member…</option>
-                    {assigneeOptions.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.first_name || u.username} ({u.role})
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableSelect value={assigneeId} onChange={setAssigneeId} placeholder="Select Ops / team member"
+                    options={assigneeOptions.map(u=>({value:String(u.id),label:(u.first_name || u.username)+" ("+u.role+")",description:u.username}))} />
                   <Input placeholder="Note for assignee" value={assignNotes} onChange={(e) => setAssignNotes(e.target.value)} />
                   <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
                     <input type="checkbox" checked={allowEdit} onChange={(e) => setAllowEdit(e.target.checked)} />

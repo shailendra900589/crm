@@ -4,7 +4,9 @@ from datetime import timedelta
 
 import requests
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import BigIntegerField, Count, F, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import status, viewsets
@@ -23,6 +25,7 @@ from .entitlements import (
     sanitize_modules,
 )
 from .models import (
+    FormSubmission,
     FormSubmissionHistory,
     Lead,
     LeadDocument,
@@ -967,6 +970,88 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     pagination_class = None
 
+    def list(self, request, *args, **kwargs):
+        # Existing mobile clients consume the unpaginated response.
+        if "page_size" not in request.query_params:
+            return super().list(request, *args, **kwargs)
+        try:
+            size = min(10000, max(15, int(request.query_params["page_size"])))
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid page or page size."}, status=400)
+        qs = self.filter_queryset(self.get_queryset()).prefetch_related(None).select_related(None)
+        count = qs.count()
+        page = min(page, max(1, (count + size - 1) // size))
+        start = (page - 1) * size
+        # Do not load answer blobs, history or document metadata for the list.
+        rows = list(qs.values(
+            "id", "lead_id", "lead__merchant__name", "lead__project__name", "title",
+            "status", "priority", "assigned_to_id", "queue_time", "queue_author", "lead__bdm_id",
+        )[start:start + size])
+        ids = {uid for row in rows for uid in (
+            row["queue_author"] or row["lead__bdm_id"], row["assigned_to_id"]
+        ) if uid}
+        names = {u.pk: u.get_full_name().strip() or u.username
+                 for u in User.objects.filter(pk__in=ids).only("first_name", "last_name", "username")}
+        results = [{
+            "id": r["id"], "lead": r["lead_id"], "lead_name": r["lead__merchant__name"],
+            "project_name": r["lead__project__name"], "title": r["title"],
+            "status": r["status"], "priority": r["priority"], "submitted_at": r["queue_time"],
+            "submitted_by_name": names.get(r["queue_author"] or r["lead__bdm_id"]),
+            "assigned_to": r["assigned_to_id"], "assigned_to_name": names.get(r["assigned_to_id"]),
+        } for r in rows]
+        return Response({"count": count, "page": page, "page_size": size, "results": results})
+
+    @action(detail=False, methods=["post"], url_path="bulk-decision")
+    @transaction.atomic
+    def bulk_decision(self, request):
+        from .audit import log_audit
+
+        ids = request.data.get("ids")
+        decision = request.data.get("decision")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 10000
+                or any(type(i) is not int or i <= 0 for i in ids)
+                or decision not in ("done", "rejected", "reopened")):
+            return Response({"detail": "Invalid selection or decision."}, status=400)
+        ids = sorted(set(ids))
+        manager = can_assign_verification(request.user)
+        pending = decision == "reopened"
+        if pending and not manager:
+            raise PermissionDenied("Only supervisors can reopen work.")
+        allowed = verification_works_for_user(request.user).order_by().values("pk")
+        locked = VerificationWork.objects.filter(pk__in=allowed, id__in=ids).order_by("pk")
+        if not manager:
+            locked = locked.filter(assigned_to=request.user)
+        rows = list(locked.select_for_update().values("id", "status", "document_id", "lead_id",
+                                                       "assigned_by_id", "assigned_to_id"))
+        if len(rows) != len(ids):
+            raise PermissionDenied("Selection includes unavailable work.")
+        if any((row["status"] in ("done", "rejected")) != pending for row in rows):
+            return Response({"detail": "Status changed. Refresh and select again."}, status=409)
+        now = timezone.now()
+        VerificationWork.objects.filter(pk__in=ids).update(
+            status=decision, completed_at=None if pending else now, updated_at=now,
+            completion_notes=str(request.data.get("notes") or "").strip(),
+        )
+        docs = {row["document_id"] for row in rows if row["document_id"]}
+        LeadDocument.objects.filter(pk__in=docs).update(
+            verification_status={"done": "approved", "rejected": "rejected", "reopened": "pending"}[decision],
+            verified_by=None if pending else request.user,
+        )
+        bdms = dict(Lead.objects.filter(pk__in=[r["lead_id"] for r in rows]).values_list("pk", "bdm_id"))
+        notices = []
+        for row in rows:
+            recipients = {row["assigned_to_id"] if pending else row["assigned_by_id"]}
+            if decision == "done":
+                recipients.add(bdms.get(row["lead_id"]))
+            for uid in recipients - {None, request.user.pk}:
+                notices.append(Notification(user_id=uid, message=f"Lead #{row['lead_id']} verification {decision}",
+                                            link=f"/leads?lead={row['lead_id']}"))
+        Notification.objects.bulk_create(notices, batch_size=500)
+        log_audit(request.user, action="verification.bulk", entity_type="VerificationWork",
+                  meta={"ids": ids, "decision": decision})
+        return Response({"updated": len(rows)})
+
     def get_queryset(self):
         try:
             oid = None if is_superadmin(self.request.user) else getattr(self.request.user, "organization_id", None)
@@ -993,6 +1078,11 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         from .permissions import get_descendant_ids, teams_for_user
         from .views import _apply_local_date_range, _parse_int, _resolve_date_window
 
+        latest = FormSubmission.objects.filter(lead_id=OuterRef("lead_id")).order_by("-submitted_at", "-pk")
+        qs = qs.annotate(
+            queue_time=Coalesce("form_submission__submitted_at", Subquery(latest.values("submitted_at")[:1])),
+            queue_author=Coalesce("form_submission__submitted_by_id", Subquery(latest.values("submitted_by_id")[:1]), output_field=BigIntegerField()),
+        )
         status_f = (self.request.query_params.get("status") or "").strip()
         if status_f:
             qs = qs.filter(status=status_f)
@@ -1032,7 +1122,7 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         submitted_by_id = _parse_int(self.request.query_params.get("submitted_by"), "submitted_by")
         if submitted_by_id:
             qs = qs.filter(
-                Q(form_submission__submitted_by_id=submitted_by_id)
+                Q(queue_author=submitted_by_id)
                 | Q(form_submission__first_submitted_by_id=submitted_by_id)
             )
         assigned_to_id = _parse_int(self.request.query_params.get("assigned_to"), "assigned_to")
@@ -1043,7 +1133,7 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
             qs = qs.filter(priority=priority_f)
         win = _resolve_date_window(self.request)
         if win["from"] or win["to"]:
-            dt_col = "form_submission__submitted_at" if win["date_field"] == "submitted" else "created_at"
+            dt_col = "queue_time" if win["date_field"] == "submitted" else "created_at"
             qs = _apply_local_date_range(qs, dt_col, win["from"], win["to"])
         q = (self.request.query_params.get("q") or "").strip()
         if q:
@@ -1057,7 +1147,7 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
                 | Q(form_submission__submitted_by__first_name__icontains=q)
                 | Q(form_submission__submitted_by__username__icontains=q)
             )
-        return qs.order_by("-priority", "-created_at")
+        return qs.order_by(F("queue_time").desc(nulls_last=True), "-pk")
 
     def create(self, request, *args, **kwargs):
         if not can_assign_verification(request.user):
@@ -1195,6 +1285,10 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         if not can_assign_verification(request.user):
             raise PermissionDenied("Only Manager/TL/Admin can reopen.")
         work = self.get_object()
+        if work.document_id:
+            LeadDocument.objects.filter(pk=work.document_id).update(
+                verification_status=LeadDocument.VerificationStatus.PENDING, verified_by=None)
+            work.document.refresh_from_db()
         work.status = VerificationWork.Status.REOPENED
         work.completed_at = None
         work.save(update_fields=["status", "completed_at", "updated_at"])
@@ -1348,10 +1442,9 @@ def backfill_verification_works(limit=500, organization_id=None):
         if org:
             VerificationWork.objects.filter(lead=lead, organization_id__isnull=True).update(organization=org)
 
-        has_active = VerificationWork.objects.filter(
-            lead=lead, status__in=["open", "assigned", "in_progress", "reopened"]
-        ).exists()
-        if has_active:
+        # A completed decision is not a missing task. Actual resubmissions
+        # explicitly open a new work item in the submission write path.
+        if VerificationWork.objects.filter(lead=lead).exists():
             continue
         sub = FormSubmission.objects.filter(lead=lead).order_by("-submitted_at").first()
         ensure_verification_work_for_submission(lead, sub, actor=getattr(sub, "submitted_by", None))

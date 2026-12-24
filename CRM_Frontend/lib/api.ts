@@ -402,7 +402,14 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  verificationWorks: (opts?: {
+  decideMany: (ids: number[], decision: string, notes: string) =>
+    request<{ updated: number }>("/api/verification-works/bulk-decision/", {
+      method: "POST", body: JSON.stringify({ ids, decision, notes }),
+    }),
+  verificationWork: (id: number) => request<VerificationWork>(`/api/verification-works/${id}/`),
+  verificationWorks: (opts: {
+    page: number;
+    page_size: number;
     status?: string;
     mine?: boolean;
     open?: boolean;
@@ -419,7 +426,9 @@ export const api = {
     range?: string;
     q?: string;
   }) =>
-    requestList<VerificationWork>(`/api/verification-works/${buildQuery({
+    request<{ count: number; page: number; results: VerificationWork[] }>(`/api/verification-works/${buildQuery({
+      page: String(opts.page),
+      page_size: String(opts.page_size),
       status: opts?.status,
       mine: opts?.mine ? "1" : undefined,
       open: opts?.open ? "1" : undefined,

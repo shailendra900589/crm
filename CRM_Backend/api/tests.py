@@ -290,6 +290,42 @@ class DeepAuditRegressionTests(TestCase):
         )
         self.client = APIClient()
 
+    def test_queue_page_and_bulk(self):
+        from api.models import VerificationWork
+        self.client.force_authenticate(self.bdm_a)
+        for i in range(16):
+            r = self.client.post("/api/leads/", {"project": self.proj_a.pk, "merchant_name": "Test",
+                "merchant_mobile": str(9876543200+i), "answers": {"shop_name": "Example"}}, format="json")
+            self.assertEqual(r.status_code, 201, r.data)
+        self.client.force_authenticate(self.admin_a)
+        url = "/api/verification-works/"
+        first = self.client.get(url+"?page_size=15").data
+        self.assertEqual(len(first["results"]), 15)
+        self.assertEqual(len(self.client.get(url+"?page_size=15&page=2").data["results"]), 1)
+        all_rows = self.client.get(url+"?page_size=10000").data["results"]
+        self.assertEqual(len(all_rows), 16)
+        ids = [row["id"] for row in all_rows]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        def decide(action, keys):
+            return self.client.post(url+"bulk-decision/", {"ids":keys, "decision":action}, format="json")
+        self.assertEqual(decide("done", ids+[999999]).status_code, 403)
+        self.assertEqual(decide("done", ids).status_code, 200)
+        from api.workflow_views import backfill_verification_works
+        self.assertEqual(backfill_verification_works(organization_id=self.org_a.pk), 0)
+        self.assertEqual(decide("rejected", ids).status_code, 409)
+        self.assertEqual(decide("reopened", ids).status_code, 200)
+        self.assertEqual(decide("rejected", ids[:2]).status_code, 200)
+        self.assertEqual(VerificationWork.objects.filter(status="rejected").count(), 2)
+        work = VerificationWork.objects.first()
+        VerificationWork.objects.bulk_create([
+            VerificationWork(lead=work.lead, organization=self.org_a) for _ in range(9984)
+        ], batch_size=500)
+        for size in (500, 5000, 10000):
+            data = self.client.get(url+f"?page_size={size}").data
+            self.assertEqual(data["count"], 10000)
+            self.assertEqual(len(data["results"]), size)
+            self.assertNotIn("answers", data["results"][0])
+
     def test_ownly_partial_photo_snapshot_dashboard_and_downloads(self):
         import csv
         import io
