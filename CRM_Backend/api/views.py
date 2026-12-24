@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from django.contrib.auth import get_user_model
 from django.core.files.storage import default_storage
 from django.db import transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, F, Max, Q
 from django.db.models.functions import TruncWeek
 from django.http import FileResponse
 from django.utils import timezone
@@ -2072,9 +2072,9 @@ class LeadViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         base = leads_for_user(self.request.user).select_related(
-            "merchant", "bdm", "project", "product"
+            "merchant", "bdm", "project", "product", "project__custom_form"
         ).prefetch_related(
-            "documents",
+            "project__products", "documents",
             "form_submissions",
             "form_submissions__custom_form",
             "form_submissions__submitted_by",
@@ -2104,7 +2104,9 @@ class LeadViewSet(viewsets.ModelViewSet):
             return base.order_by("-updated_at")
 
         qs = _apply_lead_filters(self.request, base, enforce_org_admin=False, allow_q=True)
-        return qs.order_by("-updated_at")
+        return qs.annotate(last_submission=Max("form_submissions__submitted_at")).order_by(
+            F("last_submission").desc(nulls_last=True), "-created_at", "-pk"
+        )
 
     @action(detail=False, methods=["get"])
     def export(self, request):
@@ -2975,9 +2977,20 @@ class LeadViewSet(viewsets.ModelViewSet):
                 if errors:
                     raise ValidationError({"detail": errors})
 
+                from .form_sync import form_product
+
+                choice = form_product(answers, schema)
+                product = None
+                if choice:
+                    products = Product.objects.filter(project=project, is_active=True)
+                    matches = products.filter(pk=int(choice)) if choice.isdecimal() and len(choice) < 19 else products.filter(name__iexact=choice)
+                    ids = list(matches.values_list("pk", flat=True)[:2])
+                    if len(ids) == 1:
+                        product = ids[0]
                 serializer = LeadCreateSerializer(
                     data={
                         "project": project_id,
+                        "product": product,
                         "merchant_name": name,
                         "merchant_mobile": mobile,
                         "city": answer("merchant city", "city", "district name", "district"),

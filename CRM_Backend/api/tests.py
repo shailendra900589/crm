@@ -290,6 +290,64 @@ class DeepAuditRegressionTests(TestCase):
         )
         self.client = APIClient()
 
+    def test_lead_product_from_form_and_submission_order(self):
+        from api.models import Product
+        product = Product.objects.create(project=self.proj_a, name="Starter", slug="starter")
+        self.form_a.schema.append({"field_id":"phone", "label":"Mobile", "type":"phone"})
+        self.form_a.schema.append({"field_id":"field_42", "label":"Product", "type":"text"})
+        self.form_a.save()
+        self.client.force_authenticate(self.bdm_a)
+        for i, choice in enumerate(("Starter", "Custom Plan", "")):
+            r = self.client.post("/api/leads/submit-onboarding/", {
+                "project": self.proj_a.pk,
+                "answers": {"shop_name":"Demo", "field_42":choice, "phone": str(9856543200+i)}
+            }, format="json")
+            self.assertEqual(r.status_code, 201, r.data)
+        first = Lead.objects.order_by("pk").first()
+        self.assertEqual(first.product_id, product.pk)
+        first.save()
+        self.client.force_authenticate(self.admin_a)
+        data = self.client.get("/api/leads/").data
+        rows = data["results"] if isinstance(data, dict) else data
+        self.assertEqual([row["product_name"] for row in rows], [None, "Custom Plan", "Starter"])
+        self.assertEqual(rows[-1]["id"], first.pk)
+
+    def test_old_verification_photo_uses_scoped_storage(self):
+        import io
+        from PIL import Image
+        from django.core.files.storage import default_storage
+        from django.core.files.base import ContentFile
+        from api.models import VerificationWork
+
+        self.client.force_authenticate(self.bdm_a)
+        result = self.client.post("/api/leads/", {
+            "project": self.proj_a.pk, "merchant_name": "Demo", "merchant_mobile": "9876543210",
+            "answers": {"shop_name": "Store"},
+        }, format="json")
+        lead_id = result.data["id"]
+        work = VerificationWork.objects.get(lead_id=lead_id)
+        url = f"/api/verification-works/{work.pk}/photo/?field=photo"
+        image = io.BytesIO()
+        Image.new("RGB", (80, 50), "green").save(image, "JPEG")
+        self.client.force_authenticate(self.admin_a)
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            for prefix in (f"{self.proj_a.pk}/{lead_id}", f"pending/{self.proj_a.pk}/{self.bdm_a.pk}"):
+                key = default_storage.save(f"form_uploads/{prefix}/photo/old shop.jpg", ContentFile(image.getvalue()))
+                old = "http://old.invalid/media/" + key.replace(" ", "%20") + "?signature=expired"
+                FormSubmission.objects.filter(lead_id=lead_id).update(answers={"photo": old})
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], "image/jpeg")
+                self.assertEqual(b"".join(response.streaming_content), image.getvalue())
+            self.client.force_authenticate(self.admin_b)
+            self.assertEqual(self.client.get(url).status_code, 404)
+            self.client.force_authenticate(self.admin_a)
+            for path in (f"{self.proj_a.pk}/99999", "pending/99999/1", f"{prefix}/%2e%2e"):
+                other = f"/media/form_uploads/{path}/photo/old%20shop.jpg"
+                FormSubmission.objects.filter(lead_id=lead_id).update(answers={"photo": other})
+                self.assertEqual(self.client.get(url).status_code, 404)
+            self.assertEqual(self.client.get(url + "_missing").status_code, 404)
+
     def test_queue_page_and_bulk(self):
         from api.models import VerificationWork
         self.client.force_authenticate(self.bdm_a)

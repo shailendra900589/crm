@@ -1002,6 +1002,67 @@ class VerificationWorkViewSet(viewsets.ModelViewSet):
         } for r in rows]
         return Response({"count": count, "page": page, "page_size": size, "results": results})
 
+    @action(detail=True, methods=["get"], url_path="photo")
+    def photo(self, request, pk=None):
+        """Read the linked upload from storage, never fetch a user-supplied URL."""
+        from urllib.parse import unquote, urlsplit
+        from django.conf import settings
+        from django.core.files.storage import FileSystemStorage, default_storage
+        from django.http import FileResponse, Http404
+        from PIL import Image, UnidentifiedImageError
+
+        work = self.get_object()
+        field = request.query_params.get("field")
+        serializer = self.get_serializer(work)
+        raw = serializer.get_answers(work).get(field)
+        if isinstance(raw, dict):
+            raw = raw.get("url") or raw.get("path")
+        if not isinstance(raw, str) or not field:
+            raise Http404
+        try:
+            path = unquote(urlsplit(raw.strip()).path)
+        except ValueError:
+            raise Http404
+        parts = path.split("/")
+        if "form_uploads" not in parts:
+            raise Http404
+        parts = parts[parts.index("form_uploads"):]
+        if any(not part or part in (".", "..") or "\\" in part or "\x00" in part for part in parts):
+            raise Http404
+        lead = work.lead
+        sub = work._answer_submission
+        owners = {lead.bdm_id}
+        if sub and sub.lead_id == lead.pk:
+            owners.update((sub.submitted_by_id, sub.first_submitted_by_id, sub.last_updated_by_id))
+        allowed = [["form_uploads", str(lead.project_id), str(lead.pk)]]
+        allowed.extend(["form_uploads", "pending", str(lead.project_id), str(uid)] for uid in owners if uid)
+        if parts[:-2] not in allowed or parts[-2] not in (field, slugify(field) or "file"):
+            raise Http404
+        key = "/".join(parts)
+        stores = [default_storage]
+        if settings.USE_S3:
+            # Local uploads from before an S3 migration can still be on the volume.
+            stores.append(FileSystemStorage(location=settings.MEDIA_ROOT))
+        for store in stores:
+            try:
+                stream = store.open(key, "rb")
+            except FileNotFoundError:
+                continue
+            try:
+                image = Image.open(stream)
+                content_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif"}.get(image.format)
+                if not content_type:
+                    raise UnidentifiedImageError()
+                stream.seek(0)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                stream.close()
+                return Response({"detail": "Unsupported or damaged photo."}, status=415)
+            response = FileResponse(stream, content_type=content_type, filename=parts[-1])
+            response["Cache-Control"] = "private, no-store"
+            response["X-Content-Type-Options"] = "nosniff"
+            return response
+        raise Http404
+
     @action(detail=False, methods=["post"], url_path="bulk-decision")
     @transaction.atomic
     def bulk_decision(self, request):

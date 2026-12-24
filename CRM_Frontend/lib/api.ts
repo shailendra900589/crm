@@ -172,7 +172,7 @@ async function request<T>(
   path: string,
   options: RequestInit = {},
   retry = true,
-  opts: { skipAuth?: boolean } = {},
+  opts: { skipAuth?: boolean; blob?: boolean } = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
   const token = getToken();
@@ -189,6 +189,10 @@ async function request<T>(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(formatApiError(err) || "Request failed");
+  }
+  if (opts.blob) {
+    if (!res.headers.get("content-type")?.startsWith("image/")) throw new Error("Invalid image response");
+    return (await res.blob()) as T;
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -406,6 +410,8 @@ export const api = {
     request<{ updated: number }>("/api/verification-works/bulk-decision/", {
       method: "POST", body: JSON.stringify({ ids, decision, notes }),
     }),
+  verificationPhoto: (id: number, field: string, signal: AbortSignal) =>
+    request<Blob>(`/api/verification-works/${id}/photo/?field=${encodeURIComponent(field)}`, {signal}, true, {blob:true}),
   verificationWork: (id: number) => request<VerificationWork>(`/api/verification-works/${id}/`),
   verificationWorks: (opts: {
     page: number;

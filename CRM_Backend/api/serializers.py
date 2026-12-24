@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
-from .form_sync import resolved_answers
+from .form_sync import lead_product_name, resolved_answers
 from .models import (
     AuditLog,
     BulkUploadJob,
@@ -506,7 +506,7 @@ class LeadSerializer(serializers.ModelSerializer):
         return self._user_label(obj.bdm)
 
     def get_product_name(self, obj):
-        return obj.product.name if obj.product_id else None
+        return lead_product_name(obj, self._latest_sub(obj))
 
     def get_submitted_by(self, obj):
         sub = self._latest_sub(obj)

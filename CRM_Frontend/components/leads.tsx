@@ -639,13 +639,13 @@ export function LeadsView() {
       <>
       <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-700/80 dark:bg-slate-900/80 dark:shadow-none dark:ring-1 dark:ring-white/5">
         <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px] text-left text-sm">
+        <table className="w-full min-w-[1020px] text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200/80 bg-gradient-to-r from-slate-50 to-white text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-900 dark:text-slate-400">
+              <th className="whitespace-nowrap px-4 py-3.5" aria-sort="descending">Submitted ↓ · IST</th>
               <th className="px-4 py-3.5">Merchant</th>
-              <th className="px-4 py-3.5">Product</th>
-              <th className="px-4 py-3.5">BDM</th>
-              <th className="px-4 py-3.5">Submitted By / On</th>
+              <th className="px-4 py-3.5">Project / Product</th>
+              <th className="px-4 py-3.5">Submitted by</th>
               <th className="px-4 py-3.5">Status</th>
               <th className="px-4 py-3.5">Follow-up</th>
               <th className="px-4 py-3.5 text-right">Actions</th>
@@ -666,6 +666,12 @@ export function LeadsView() {
                     selected?.id === lead.id && "bg-blue-50/50 dark:bg-blue-500/10",
                   )}
                 >
+                  <td className="whitespace-nowrap px-4 py-3.5 text-xs tabular-nums">
+                    {lead.submitted_at ? <time dateTime={lead.submitted_at}>
+                      <span className="block font-medium text-slate-800 dark:text-slate-100">{new Date(lead.submitted_at).toLocaleDateString("en-IN", {dateStyle:"medium", timeZone:"Asia/Kolkata"})}</span>
+                      <span className="mt-1 block text-slate-500 dark:text-slate-400">{new Date(lead.submitted_at).toLocaleTimeString("en-IN", {timeStyle:"short", timeZone:"Asia/Kolkata"})}</span>
+                    </time> : <span className="text-slate-400">Not submitted</span>}
+                  </td>
                   <td className="px-4 py-3.5">
                     <button
                       type="button"
@@ -675,29 +681,22 @@ export function LeadsView() {
                       {lead.merchant_name}
                     </button>
                     <p className="mt-0.5 text-xs text-slate-400">
-                      {[lead.merchant_city, lead.brand_name].filter(Boolean).join(" · ") || "—"}
+                      {[lead.merchant_city, lead.brand_name].filter(Boolean).join(" · ") || `Lead #${lead.id}`}
                     </p>
                   </td>
-                  <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">{lead.product_name || "—"}</td>
-                  <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">{lead.bdm_name}</td>
-                  <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300">
-                    {lead.submitted_at ? (
-                      <div>
-                        <p className="font-semibold text-slate-800 dark:text-slate-100">{lead.submitted_by_name || lead.bdm_name}</p>
-                        <p className="text-[11px] text-slate-400">{new Date(lead.submitted_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">Not filled</span>
-                    )}
+                  <td className="max-w-[230px] px-4 py-3.5">
+                    <p className="font-medium text-slate-800 dark:text-slate-100">{lead.project_name}</p>
+                    <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{lead.product_name || "Product not assigned"}</p>
                   </td>
+                  <td className="px-4 py-3.5 text-sm text-slate-700 dark:text-slate-200">{lead.submitted_by_name || (lead.submitted_at ? lead.bdm_name : "—")}</td>
                   <td className="px-4 py-3.5"><Badge status={lead.status} label={lead.status_display} /></td>
                   <td className={cn(
-                    "px-4 py-3.5 tabular-nums",
+                    "whitespace-nowrap px-4 py-3.5 text-xs tabular-nums",
                     isOverdue(lead.follow_up_date)
                       ? "font-semibold text-rose-600 dark:text-rose-400"
                       : "text-slate-600 dark:text-slate-300",
                   )}>
-                    {lead.follow_up_date || "—"}
+                    {lead.follow_up_date ? new Date(lead.follow_up_date + "T00:00:00").toLocaleDateString("en-IN", {dateStyle:"medium"}) : <span className="text-xs text-slate-400">Not scheduled</span>}
                     {isOverdue(lead.follow_up_date) && (
                       <span className="ml-1.5 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
                         Overdue

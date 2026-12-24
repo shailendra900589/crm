@@ -11,6 +11,49 @@ import { CheckCircle2, ExternalLink, MapPin, Play, RotateCcw, Search, UserPlus, 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+function VerificationPhoto({ workId, field, label, url }: {
+  workId: number; field: string; label: string; url: string;
+}) {
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    let local = "";
+    setFailed(false);
+    setSrc("");
+    if (/(^|\/)form_uploads\//.test(url)) {
+      api.verificationPhoto(workId, field, controller.signal).then(blob => {
+        if (!controller.signal.aborted) {
+          local = URL.createObjectURL(blob);
+          setSrc(local);
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    } else {
+      setSrc(url);
+    }
+    return () => {
+      controller.abort();
+      if (local) URL.revokeObjectURL(local);
+    };
+  }, [workId, field, url, attempt]);
+
+  if (failed) return <span className="text-xs text-amber-700 dark:text-amber-300">
+    Photo unavailable · <button type="button" className="underline" onClick={() => retry(n => n + 1)}>Retry</button>
+  </span>;
+  if (!src) return <span role="status" className="text-xs">Loading photo…</span>;
+  return (
+    <a href={src} target="_blank" rel="noreferrer" className="inline-flex flex-col items-end gap-1">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={label} onError={() => setFailed(true)}
+        className="h-24 w-32 rounded-lg border border-slate-200 bg-slate-100 object-contain dark:border-slate-700 dark:bg-slate-950" />
+      <span className="text-xs font-semibold text-blue-600 hover:underline dark:text-sky-300">Open full photo</span>
+    </a>
+  );
+}
+
 export function VerificationQueueView() {
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
@@ -209,7 +252,9 @@ export function VerificationQueueView() {
       const rows = w.form_schema!.map((f) => {
         const raw = w.answers?.[f.field_id];
         const preview = (w.answer_preview || []).find((a) => a.field_id === f.field_id);
-        const rawStr = typeof raw === "string" ? raw : "";
+        const upload = raw && typeof raw === "object" ? raw as {url?: unknown; path?: unknown} : null;
+        const file = upload?.url || upload?.path || raw;
+        const rawStr = typeof file === "string" ? file.trim() : "";
         const isFileUrl =
           f.type === "file" || rawStr.startsWith("http://") || rawStr.startsWith("https://") || rawStr.startsWith("/media/");
         const val =
@@ -487,11 +532,7 @@ export function VerificationQueueView() {
                         </dt>
                         <dd className="text-right font-medium text-slate-900 dark:text-slate-100">
                           {isImg ? (
-                            <a href={resolvedUrl} target="_blank" rel="noreferrer" className="inline-flex flex-col items-end gap-1">
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={resolvedUrl} alt={row.label} className="h-20 w-28 rounded-lg border border-slate-200 object-cover dark:border-slate-700" />
-                              <span className="text-[11px] text-blue-600 hover:underline dark:text-sky-300">Open full photo</span>
-                            </a>
+                            <VerificationPhoto key={row.url} workId={selected.id} field={row.key} label={row.label} url={resolvedUrl} />
                           ) : resolvedUrl ? (
                             <a href={resolvedUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-blue-600 hover:underline dark:text-sky-300">
                               View uploaded file

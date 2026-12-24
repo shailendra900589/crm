@@ -7,7 +7,7 @@ from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from .form_sync import resolved_answers
+from .form_sync import lead_product_name, resolved_answers
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -89,7 +89,7 @@ def _form_columns_for_leads(leads):
     from django.db.models import OuterRef, Subquery
     from django.db.models import prefetch_related_objects
 
-    prefetch_related_objects(leads, "form_submissions__custom_form")
+    prefetch_related_objects(leads, "form_submissions__custom_form", "project__products", "project__custom_form")
     submissions = {lead.pk: _latest_submission(lead) for lead in leads}
     sparse = [sub.pk for sub in submissions.values() if sub and not any(
         field.get("type") not in ("file", "step_break") and (sub.answers or {}).get(field.get("field_id")) not in (None, "", [], {})
@@ -222,7 +222,7 @@ def _lead_rows(leads, form_cols, submissions_cache):
         yield [
             lead.id,
             _safe_excel_cell(lead.project.name if lead.project_id else ""),
-            _safe_excel_cell(lead.product.name if lead.product_id else ""),
+            _safe_excel_cell(lead_product_name(lead, sub) or ""),
             _safe_excel_cell(lead.merchant.name),
             _safe_excel_cell(lead.merchant.mobile),
             _safe_excel_cell(lead.merchant.email or ""),
@@ -484,7 +484,7 @@ def export_admin_report_xlsx(payload, filename=None, leads=None):
             )
             ws.cell(r, 11, _safe_excel_cell(_submission_coords_text(sub)))
             ws.cell(r, 12, _safe_excel_cell(_submission_place_text(sub)))
-            ws.cell(r, 13, _safe_excel_cell(lead.product.name if lead.product_id else ""))
+            ws.cell(r, 13, _safe_excel_cell(lead_product_name(lead, sub) or ""))
             ws.cell(r, 14, _safe_excel_cell(lead.get_status_display()))
             for i, (fid, _) in enumerate(form_cols):
                 ws.cell(r, 15 + i, _safe_excel_cell(_answer_display((answers or {}).get(fid))))

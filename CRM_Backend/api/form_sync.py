@@ -101,6 +101,34 @@ def _normalize_answers_to_field_ids(answers: dict | None, schema: list) -> dict:
     return out
 
 
+def form_product(answers, schema):
+    """Extract only an explicit product selection, never infer it from a project."""
+    if not isinstance(answers, dict):
+        return ""
+    keys = [f.get("field_id") for f in schema or [] if isinstance(f, dict)
+            and slugify(f.get("label") or "") in ("product", "product-name", "selected-product")]
+    for key in [*keys, "product_name", "product", "product_id"]:
+        value = answers.get(key)
+        if isinstance(value, dict):
+            value = value.get("name") or value.get("id")
+        if isinstance(value, list):
+            value = ", ".join(str(v) for v in value if v)
+        if type(value) in (str, int) and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def lead_product_name(lead, sub):
+    if lead.product_id:
+        return lead.product.name
+    answers = resolved_answers(lead, sub) if sub else lead.custom_data
+    form = sub.custom_form if sub else getattr(lead.project, "custom_form", None)
+    value = form_product(answers, form.schema if form else [])
+    if value.isdecimal() and len(value) < 19:
+        return next((item.name for item in lead.project.products.all() if item.pk == int(value)), None)
+    return value or None
+
+
 def resolved_answers(lead, submission=None, form=None):
     """Read through partial legacy photo snapshots without rewriting audit data."""
     if submission and submission.lead_id != lead.pk:
