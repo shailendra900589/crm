@@ -13,7 +13,6 @@ import {
   FolderKanban,
   KeyRound,
   LayoutDashboard,
-  Shield,
   Target,
   UserCog,
   UserRound,
@@ -45,7 +44,7 @@ export type NavEntry = {
 
 /** Admin console — not toggleable by permissions matrix */
 export const ADMIN_NAV: NavEntry[] = [
-  { pageKey: "admin", href: "/admin", icon: Shield, labels: { default: "Org Dashboard" } },
+  { pageKey: "admin", href: "/admin", icon: LayoutDashboard, labels: { default: "Org Dashboard" } },
   { pageKey: "admin.projects", href: "/admin/projects", icon: FolderKanban, labels: { default: "Projects" } },
   { pageKey: "targets", href: "/targets", icon: Crosshair, labels: { default: "Monthly targets" } },
   { pageKey: "admin.users", href: "/admin/users", icon: UserCog, labels: { default: "Users" } },

@@ -5,7 +5,7 @@ import { GlobalSearch } from "@/components/global-search";
 import { LiveSyncProvider, liveScopeForRole } from "@/components/live-sync";
 import { NotificationsBell } from "@/components/notifications-bell";
 import { useTheme } from "@/app/providers";
-import { api, clearTokens, getProjectId, onProjectChange, setProjectId, type User } from "@/lib/api";
+import { api, clearTokens, getProjectId, onProjectChange, setProjectId } from "@/lib/api";
 import {
   ADMIN_NAV,
   SUPER_ADMIN_NAV,
@@ -19,6 +19,8 @@ import {
 import { cn } from "@/lib/utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ChevronLeft,
+  ChevronRight,
   FolderKanban,
   LogOut,
   Menu,
@@ -36,59 +38,31 @@ const ROLE_THEME: Record<
   {
     brand: string;
     eyebrow: string;
-    sidebarFrom: string;
-    active: string;
-    activeDark: string;
-    badge: string;
   }
 > = {
   SuperAdmin: {
     brand: "Super Admin",
     eyebrow: "Platform",
-    sidebarFrom: "from-violet-800 to-slate-950",
-    active: "bg-violet-50 text-violet-900",
-    activeDark: "dark:bg-violet-950/50 dark:text-violet-200",
-    badge: "bg-violet-600 text-white",
   },
   Admin: {
     brand: "Admin Console",
     eyebrow: "Organization",
-    sidebarFrom: "from-slate-800 to-slate-950",
-    active: "bg-slate-100 text-slate-900",
-    activeDark: "dark:bg-slate-800 dark:text-white",
-    badge: "bg-slate-700 text-slate-100",
   },
   Manager: {
     brand: "Manager Hub",
     eyebrow: "Team leadership",
-    sidebarFrom: "from-emerald-700 to-teal-900",
-    active: "bg-emerald-50 text-emerald-800",
-    activeDark: "dark:bg-emerald-950/50 dark:text-emerald-200",
-    badge: "bg-emerald-600 text-white",
   },
   TL: {
     brand: "Team Lead Desk",
     eyebrow: "Squad ops",
-    sidebarFrom: "from-amber-600 to-orange-800",
-    active: "bg-amber-50 text-amber-900",
-    activeDark: "dark:bg-amber-950/40 dark:text-amber-200",
-    badge: "bg-amber-600 text-white",
   },
   BDM: {
     brand: "Field Workdesk",
     eyebrow: "Sales CRM",
-    sidebarFrom: "from-blue-600 to-blue-800",
-    active: "bg-blue-50 text-blue-700",
-    activeDark: "dark:bg-blue-950/60 dark:text-blue-300",
-    badge: "bg-blue-600 text-white",
   },
   Ops: {
     brand: "Office Ops",
     eyebrow: "Verification",
-    sidebarFrom: "from-cyan-700 to-slate-900",
-    active: "bg-cyan-50 text-cyan-900",
-    activeDark: "dark:bg-cyan-950/40 dark:text-cyan-200",
-    badge: "bg-cyan-600 text-white",
   },
 };
 
@@ -102,6 +76,30 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const [activeProject, setActiveProject] = useState<string>("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
+  useEffect(() => {
+    setExpanded(localStorage.getItem("crm.sidebar") === "expanded");
+  }, []);
+  useEffect(() => {
+    setHint(null);
+    setMobileOpen(false);
+  }, [pathname]);
+  function toggleSidebar() {
+    const next = !expanded;
+    setHint(null);
+    setExpanded(next);
+    localStorage.setItem("crm.sidebar", next ? "expanded" : "icons");
+  }
+  function iconLabel(label: string) {
+    const show = (event: React.SyntheticEvent<HTMLElement>) => {
+      if (expanded || !window.matchMedia("(min-width: 1024px)").matches) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      setHint({ label, top: rect.top + rect.height / 2 });
+    };
+    const hide = () => setHint(null);
+    return { "aria-label": label, onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide };
+  }
   const embedMode =
     searchParams.get("embed") === "1" && searchParams.get("mobile_app") === "1";
 
@@ -243,91 +241,86 @@ export function Shell({ children }: { children: React.ReactNode }) {
         )}
 
         <aside
+          aria-label="Workspace"
           className={cn(
-            "fixed inset-y-0 left-0 z-20 flex w-64 flex-col border-r border-slate-200 bg-white shadow-lg transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900 lg:translate-x-0",
-            mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
+            "fixed inset-y-0 left-0 z-20 flex w-64 flex-col border-r border-slate-200 bg-white shadow-sm transition-[width,transform] duration-200 motion-reduce:transition-none dark:border-slate-800 dark:bg-[#0c1425] lg:visible lg:translate-x-0",
+            !expanded && "lg:w-[76px]",
+            mobileOpen ? "translate-x-0" : "invisible -translate-x-full",
           )}
         >
-          <div className={cn("border-b border-white/10 bg-gradient-to-br px-5 py-5 text-white", themeCfg.sidebarFrom)}>
-            <div className="mb-3 flex items-center gap-2.5">
-              <BrandLogo size={36} />
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/70">Trackbook CRM</p>
-                <p className="text-sm font-bold tracking-tight">{themeCfg.brand}</p>
-              </div>
+          <div className={cn("flex h-[72px] shrink-0 items-center gap-3 border-b border-slate-200 px-4 dark:border-slate-800", !expanded && "lg:justify-center lg:px-0")}>
+            <BrandLogo size={36} priority />
+            <div className={cn("min-w-0 whitespace-nowrap", !expanded && "lg:hidden")}>
+              <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-slate-500 dark:text-slate-400">Trackbook CRM</p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">{themeCfg.brand}</p>
             </div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/70">{themeCfg.eyebrow}</p>
-            {role === "SuperAdmin" ? (
-              <p className="mt-2 text-xs text-white/70">Platform control · all companies</p>
-            ) : role === "Admin" ? (
-              <p className="mt-2 text-xs text-white/70">Full organization control · all projects</p>
-            ) : (
-              <>
-                <p className="mt-2 truncate text-sm font-medium text-white/90">{current?.name || "Select project"}</p>
-                {projects && projects.length > 0 && (
-                  <select
-                    value={activeProject}
-                    onChange={(e) => switchProject(e.target.value)}
-                    className="mt-3 w-full rounded-xl border-0 bg-white/15 px-3 py-2 text-sm font-medium text-white backdrop-blur [&>option]:text-slate-900"
-                  >
-                    {projects.filter((p) => p.is_active).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </>
-            )}
+            <button type="button" aria-label="Close sidebar" className="ml-auto rounded-lg p-2 lg:hidden" onClick={() => setMobileOpen(false)}>
+              <X size={18} />
+            </button>
+            <button type="button" onClick={toggleSidebar} aria-expanded={expanded} aria-controls="workspace-nav"
+              {...iconLabel(expanded ? "Collapse sidebar" : "Expand sidebar")}
+              className="absolute -right-3 top-6 hidden h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:text-blue-600 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 lg:flex">
+              {expanded ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
+            </button>
           </div>
 
-          <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2.5">
-            {navItems.map((item) => {
+          {showProjectSwitcher && projects?.some(p => p.is_active) && (
+            <div className={cn("px-3 pt-3", !expanded && "lg:hidden")}>
+              <select aria-label="Sidebar project" value={activeProject} onChange={e => switchProject(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-transparent px-3 py-2 text-sm dark:border-slate-700">
+                {projects.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+          )}
+
+          <nav id="workspace-nav" aria-label="Main navigation" onScroll={() => setHint(null)}
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin] [scrollbar-color:#64748b55_transparent]">
+            {navItems.filter(item => item.pageKey !== "profile").map(item => {
               const Icon = item.icon;
-              const active =
-                item.href === "/admin" || item.href === "/dashboard"
-                  ? pathname === item.href
-                  : pathname.startsWith(item.href);
+              const active = pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href + "/"));
               return (
-                <Link
-                  key={`${item.pageKey}-${item.href}`}
-                  href={item.href}
-                  onClick={() => setMobileOpen(false)}
+                <Link key={item.pageKey} href={item.href} {...iconLabel(item.label)}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => { setHint(null); setMobileOpen(false); }}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition",
+                    "flex h-10 items-center gap-3 rounded-xl px-3 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400",
+                    !expanded && "lg:mx-auto lg:w-10 lg:justify-center lg:px-0",
                     active
-                      ? cn(themeCfg.active, themeCfg.activeDark, "shadow-sm ring-1 ring-black/5 dark:ring-white/10")
-                      : "text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800",
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
+                      ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-blue-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white",
+                  )}>
+                  <Icon size={20} strokeWidth={active ? 2.2 : 1.8} className="shrink-0" />
+                  <span className={cn("whitespace-nowrap", !expanded && "lg:hidden")}>{item.label}</span>
                 </Link>
               );
             })}
           </nav>
 
-          <div className="shrink-0 border-t border-slate-200 p-4 dark:border-slate-800">
-            <UserBadge user={user} roleBadge={themeCfg.badge} />
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="mt-3 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-slate-500 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              {theme === "dark" ? "Light mode" : "Dark mode"}
-            </button>
-            <button
-              type="button"
-              onClick={logout}
-              className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-            >
-              <LogOut className="h-4 w-4" /> Logout
+          <div className={cn("flex shrink-0 items-center gap-2 border-t border-slate-200 p-3 dark:border-slate-800", !expanded && "lg:flex-col")}>
+            <Link href="/profile" {...iconLabel("Profile - " + (user?.first_name || user?.username || themeCfg.brand))}
+              aria-current={pathname === "/profile" ? "page" : undefined}
+              className={cn("flex min-w-0 flex-1 items-center gap-2 rounded-xl p-1 hover:bg-slate-100 dark:hover:bg-slate-800", pathname === "/profile" && "ring-2 ring-blue-500")}>
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-800 dark:bg-blue-500/20 dark:text-blue-200">
+                {((user?.first_name || user?.username || "U")[0] + (user?.last_name?.[0] || "")).toUpperCase()}
+              </span>
+              <span className={cn("min-w-0", !expanded && "lg:hidden")}>
+                <span className="block truncate text-sm font-semibold">{user?.first_name || user?.username}</span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400">{user?.role} profile</span>
+              </span>
+            </Link>
+            <button type="button" {...iconLabel("Logout")} onClick={logout}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-rose-500 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40">
+              <LogOut size={19} />
             </button>
           </div>
         </aside>
+        {hint && !expanded && (
+          <div role="tooltip" style={{ top: hint.top }} className="pointer-events-none fixed left-[94px] z-30 hidden -translate-y-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-white/10 dark:bg-slate-700 lg:block">
+            {hint.label}
+          </div>
+        )}
 
-        <main className="min-w-0 flex-1 lg:ml-64">
+        <main className={cn("min-w-0 flex-1 transition-[margin] duration-200 motion-reduce:transition-none", expanded ? "lg:ml-64" : "lg:ml-[76px]")}>
           <header
             className={cn(
               "sticky top-0 z-10 border-b px-4 py-4 shadow-sm backdrop-blur-md sm:px-6 sm:py-5 lg:px-8",
@@ -403,25 +396,5 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
     </LiveSyncProvider>
-  );
-}
-
-function UserBadge({ user, roleBadge }: { user?: User; roleBadge: string }) {
-  if (!user) return <div className="h-10 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />;
-  return (
-    <Link
-      href="/profile"
-      className="block rounded-xl bg-slate-50 px-3 py-2 transition hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-          {user.first_name || user.username}
-        </p>
-        <span className={cn("shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase", roleBadge)}>
-          {user.role}
-        </span>
-      </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">View profile</p>
-    </Link>
   );
 }

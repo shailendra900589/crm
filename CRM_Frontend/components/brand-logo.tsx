@@ -24,6 +24,7 @@ export function BrandLogo({
         alt="Trackbook CRM"
         width={size}
         height={size}
+        unoptimized
         priority={priority}
         className="rounded-xl shadow-sm"
       />
