@@ -187,6 +187,35 @@ class TeamMemberManagementTests(TestCase):
         self.assertFalse(self.my_bdm.is_active_user)
         self.assertIn(self.client.delete(f"/api/users/{self.other_bdm.id}/").status_code, (403, 404))
 
+    def test_monthly_target_carry_forward_and_scope(self):
+        from api.models import SalesTarget
+        self._as(self.admin)
+        url = "/api/sales-targets/"
+        base = {"user": self.my_bdm.pk, "target_leads": 50, "target_confirmed": 12}
+        def save(year, month, **values):
+            result = self.client.post(url, {**base, "year": year, "month": month, **values}, format="json")
+            self.assertIn(result.status_code, [200, 201], result.data)
+        def read(year, month):
+            result = self.client.get(url, {"year": year, "month": month, "user": self.my_bdm.pk})
+            self.assertEqual(result.status_code, 200)
+            return {row["project"]: row for row in result.data}
+        save(2026, 12)
+        save(2027, 4, target_confirmed=40)
+        self.assertEqual(read(2026, 11), {})
+        jan = read(2027, 1)[None]
+        self.assertTrue(jan["inherited"])
+        self.assertEqual((jan["year"], jan["month"], jan["target_confirmed"], jan["actual_leads"]), (2027, 1, 12, 0))
+        save(2027, 2, target_confirmed=22)
+        save(2027, 2, target_confirmed=23)
+        save(2027, 2, project=self.project.pk, target_confirmed=7)
+        self.assertEqual(SalesTarget.objects.count(), 4)
+        self.assertEqual(read(2027, 1)[None]["target_confirmed"], 12)
+        self.assertEqual(read(2027, 3)[None]["target_confirmed"], 23)
+        self.assertEqual(read(2027, 3)[self.project.pk]["target_confirmed"], 7)
+        self.assertEqual(read(2027, 5)[None]["target_confirmed"], 40)
+        self._as(self.my_bdm)
+        self.assertEqual(self.client.post(url, {**base, "year": 2027, "month": 3}, format="json").status_code, 403)
+
     def test_granted_tl_sets_targets_only_for_own_team(self):
         self._grant_team_manage(User.Role.TL)
         self._as(self.tl)
@@ -772,6 +801,14 @@ class DeepAuditRegressionTests(TestCase):
         self.assertEqual(r_tgt.status_code, 200)
         self.assertEqual(len(r_tgt.data), 1)
         self.assertEqual(r_tgt.data[0]["user"], self.bdm_a.id)
+        SalesTarget.objects.create(user=self.bdm_a, year=today.year - 1, month=12,
+                                   target_confirmed=15, target_leads=40)
+        for params, expected in [({}, 15), ({"project": self.proj_a.pk}, 5)]:
+            report = self.client.get("/api/reports/performance/", {"team": team1.id, **params})
+            self.assertEqual(report.status_code, 200)
+            row = report.data["bdm_stats"][0]
+            self.assertEqual(row["target_confirmed"], expected)
+            self.assertEqual(row["actual_confirmed"], 1)
 
         r_usr = self.client.get(f"/api/users/?team={team1.id}")
         self.assertEqual(r_usr.status_code, 200)

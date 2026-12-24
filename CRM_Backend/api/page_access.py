@@ -71,6 +71,7 @@ DEFAULT_ROLE_PAGES = {
 }
 
 ADMIN_PAGE_KEYS = [
+    "targets",
     "admin",
     "admin.projects",
     "admin.users",

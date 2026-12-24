@@ -1,5 +1,6 @@
 "use client";
 
+import { MonthlyTarget } from "./monthly-target";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { IndiaSubmissionMap } from "@/components/india-submission-map";
 import { api, getProjectId, onProjectChange, type ReportFilters } from "@/lib/api";
@@ -49,6 +50,15 @@ export function ReportsPage() {
     queryKey: ["reports-performance", filters],
     queryFn: () => api.reportsPerformance(filters),
   });
+
+  const [rankPage, setRankPage] = useState(1);
+  useEffect(() => setRankPage(1), [filters]);
+  const ranking = data?.bdm_stats || [];
+  const pages = Math.max(1, Math.ceil(ranking.length / 10));
+  const page = Math.min(rankPage, pages);
+  const start = (page - 1) * 10;
+  const canSetGoal = me?.role === "Admin" || me?.allowed_pages?.includes("team-manage") ||
+    (me && ["Manager", "TL"].includes(me.role) && me.allowed_pages?.includes("targets"));
 
   const { data: products } = useQuery({
     queryKey: ["products", filters.project],
@@ -265,10 +275,10 @@ export function ReportsPage() {
                   {(data?.bdm_stats || []).length === 0 ? (
                     <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No BDM data</td></tr>
                   ) : (
-                    data!.bdm_stats.map((row, i) => (
+                    ranking.slice(start, start + 10).map((row, i) => (
                       <tr key={row.id} className="border-t border-slate-100 hover:bg-slate-50/50">
                         <td className="px-4 py-3 font-medium text-slate-900">
-                          {i < 3 && <span className="mr-1 text-amber-500">#{i + 1}</span>}
+                          <span className={cn("mr-2 inline-block min-w-6 tabular-nums", start + i < 3 ? "text-amber-500" : "text-slate-400")}>#{start + i + 1}</span>
                           {row.name}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{row.role}</td>
@@ -276,7 +286,7 @@ export function ReportsPage() {
                         <td className="px-4 py-3 text-right text-emerald-700">{row.confirmed}</td>
                         <td className="px-4 py-3 text-right">{row.conversion}%</td>
                         <td className="px-4 py-3">
-                          {row.target_confirmed != null ? (
+                          {row.target_confirmed ? (
                             <div className="min-w-[120px]">
                               <div className="mb-0.5 flex justify-between text-[10px] text-slate-500">
                                 <span>{row.actual_confirmed ?? 0}/{row.target_confirmed}</span>
@@ -290,8 +300,10 @@ export function ReportsPage() {
                               </div>
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-400">No target</span>
+                            !row.target_leads && <span className="text-xs text-slate-400">No target</span>
                           )}
+                          {!row.target_confirmed && !!row.target_leads && <div className="text-xs">{row.actual_leads ?? 0}/{row.target_leads} leads</div>}
+                          {canSetGoal && row.id && <MonthlyTarget id={row.id} name={row.name} project={filters.project || ""} />}
                         </td>
                         <td className={cn("px-4 py-3 text-right", row.overdue > 0 && "font-medium text-rose-600")}>
                           {row.overdue}
@@ -302,6 +314,16 @@ export function ReportsPage() {
                 </tbody>
               </table>
             </div>
+            {pages > 1 && (
+              <nav aria-label="Leaderboard pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-sm dark:border-slate-700">
+                <span aria-live="polite" className="tabular-nums">{start + 1} - {Math.min(start + 10, ranking.length)} of {ranking.length} users</span>
+                <div className="flex items-center gap-3">
+                  <Button variant="outline" disabled={page === 1} onClick={() => setRankPage(page - 1)}>Previous</Button>
+                  <span>Page {page} of {pages}</span>
+                  <Button variant="outline" disabled={page === pages} onClick={() => setRankPage(page + 1)}>Next</Button>
+                </div>
+              </nav>
+            )}
           </Card>
 
           {(data?.top_products || []).length > 0 && (

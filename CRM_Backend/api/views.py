@@ -1343,7 +1343,7 @@ class AdminDashboardView(APIView):
                 lead_count=Count("id"),
                 confirmed=Count("id", filter=Q(status=Lead.Status.ORDER_CONFIRMED)),
             )
-            .order_by("-confirmed", "-lead_count")[:10]
+            .order_by("-confirmed", "-lead_count", "bdm_id")[:10]
         )
         team_stats = [
             {
@@ -1729,24 +1729,26 @@ class AlertsHubView(APIView):
         )
 
         visible_ids = list(users_for_user(user).values_list("id", flat=True))
-        target_qs = SalesTarget.objects.filter(
-            year=today.year,
-            month=today.month,
-            user_id__in=visible_ids,
-            target_confirmed__gt=0,
-        ).select_related("user", "project")
+        target_qs = monthly_targets(
+            SalesTarget.objects.filter(user_id__in=visible_ids, user__is_active_user=True)
+            .select_related("user", "project"), today.year, today.month,
+        )
         if project_id:
             target_qs = target_qs.filter(Q(project_id=project_id) | Q(project__isnull=True))
 
+        if project_id:
+            target_qs = targets_for_project(target_qs).values()
         targets_at_risk = []
         for t in target_qs:
+            if not t.target_confirmed:
+                continue
             month_leads = Lead.objects.filter(
                 bdm=t.user,
-                created_at__year=t.year,
-                created_at__month=t.month,
+                created_at__year=today.year,
+                created_at__month=today.month,
             )
-            if t.project_id:
-                month_leads = month_leads.filter(project_id=t.project_id)
+            if t.project_id or project_id:
+                month_leads = month_leads.filter(project_id=t.project_id or project_id)
             actual_c = month_leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
             pct = round((actual_c / t.target_confirmed * 100) if t.target_confirmed else 0, 1)
             if today.day >= 10 and pct < 50:
@@ -1804,6 +1806,29 @@ class AlertsHubView(APIView):
         })
 
 
+def monthly_targets(qs, year, month):
+    """Latest explicit goal per user and project as of the requested month.
+
+    No scheduled job or writes on GET. Earlier months and future overrides stay independent.
+    """
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    return qs.filter(Q(year__lt=year) | Q(year=year, month__lte=month)).annotate(
+        revision=Window(RowNumber(), partition_by=[F("user_id"), F("project_id")],
+                        order_by=[F("year").desc(), F("month").desc(), F("pk").desc()])
+    ).filter(revision=1)
+
+
+def targets_for_project(rows):
+    """Prefer an explicit project goal over the user-wide fallback, including zero."""
+    selected = {}
+    for target in rows:
+        if target.project_id or target.user_id not in selected:
+            selected[target.user_id] = target
+    return selected
+
+
 class PerformanceReportView(APIView):
     """BDM leaderboard, disposition and weekly trend for the visible hierarchy."""
     permission_classes = [IsAuthenticated]
@@ -1834,7 +1859,7 @@ class PerformanceReportView(APIView):
                     & ~Q(status__in=[Lead.Status.ORDER_CONFIRMED, Lead.Status.NOT_INTERESTED]),
                 ),
             )
-            .order_by("-confirmed", "-lead_count")
+            .order_by("-confirmed", "-lead_count", "bdm_id")
         )
         bdm_stats = [
             {
@@ -1853,16 +1878,20 @@ class PerformanceReportView(APIView):
 
         # Attach current-month sales targets (project-scoped when filter set)
         project_id = _parse_int(request.query_params.get("project"), "project")
-        target_qs = SalesTarget.objects.filter(year=today.year, month=today.month)
+        target_qs = monthly_targets(SalesTarget.objects.filter(user_id__in=[r["id"] for r in bdm_stats]), today.year, today.month)
         if project_id:
             target_qs = target_qs.filter(Q(project_id=project_id) | Q(project__isnull=True))
         else:
             target_qs = target_qs.filter(project__isnull=True)
-        targets_by_user = {t.user_id: t for t in target_qs}
-        month_qs = qs.filter(
+        targets_by_user = targets_for_project(target_qs)
+        # Monthly progress is independent of the report date window.
+        month_qs = leads_for_user(request.user).filter(
+            bdm_id__in=[r["id"] for r in bdm_stats],
             created_at__year=today.year,
             created_at__month=today.month,
         )
+        if project_id:
+            month_qs = month_qs.filter(project_id=project_id)
         month_by_bdm = {
             row["bdm_id"]: row
             for row in month_qs.values("bdm_id").annotate(
@@ -1980,10 +2009,15 @@ class SalesTargetViewSet(viewsets.ModelViewSet):
         team_id = _parse_int(self.request.query_params.get("team"), "team")
         manager_id = _parse_int(self.request.query_params.get("manager"), "manager")
         q = (self.request.query_params.get("q") or "").strip()
-        if year:
-            qs = qs.filter(year=year)
-        if month:
-            qs = qs.filter(month=month)
+        if self.action == "list" and year and month:
+            if not 1 <= month <= 12 or not 1 <= year <= 9999:
+                raise ValidationError({"detail": "Invalid target month."})
+            qs = monthly_targets(qs, year, month)
+        else:
+            if year:
+                qs = qs.filter(year=year)
+            if month:
+                qs = qs.filter(month=month)
         if project == "null" or project == "":
             qs = qs.filter(project__isnull=True)
         elif project:
@@ -2011,49 +2045,94 @@ class SalesTargetViewSet(viewsets.ModelViewSet):
 
     def _can_manage(self):
         user = self.request.user
-        return user.role in (User.Role.ADMIN, User.Role.MANAGER, User.Role.TL) or can_manage_team_members(user)
+        from .page_access import user_can_access_page
+        return can_manage_team_members(user) or (
+            user.role in (User.Role.MANAGER, User.Role.TL) and user_can_access_page(user, "targets")
+        )
 
     def _check_target_user(self, target_user):
         actor = self.request.user
-        if is_company_admin(actor):
-            if actor.organization_id and target_user.organization_id != actor.organization_id:
-                raise PermissionDenied("Cannot set target for this user.")
-            return
-        if target_user.id not in ({actor.id} | get_descendant_ids(actor)):
+        if (target_user.role == User.Role.SUPERADMIN or not target_user.is_active_user
+                or target_user.organization_id != actor.organization_id):
+            raise PermissionDenied("Cannot set target for this user.")
+        if not is_company_admin(actor) and target_user.id not in ({actor.id} | get_descendant_ids(actor)):
             raise PermissionDenied("Cannot set target for this user.")
 
-    def perform_create(self, serializer):
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
         if not self._can_manage():
             raise PermissionDenied("You do not have permission to set targets.")
-        self._check_target_user(serializer.validated_data["user"])
-        serializer.save(created_by=self.request.user)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data
+        user = User.objects.select_for_update().get(pk=fields["user"].pk)
+        self._check_target_user(user)
+        project = fields.get("project")
+        if project and (project.organization_id != user.organization_id
+                        or not user_can_access_project(request.user, project.pk)):
+            raise PermissionDenied("Cannot set targets for this project.")
+        # Lock the parent even for org-wide targets (SQL NULL is not unique).
+        key = dict(user=user, project=project, year=fields["year"], month=fields["month"])
+        target = SalesTarget.objects.filter(**key).order_by("-pk").first()
+        created = target is None
+        if created:
+            target = SalesTarget(**key)
+        for field in ("target_confirmed", "target_leads"):
+            if field in fields:
+                setattr(target, field, fields[field])
+        target.created_by = request.user
+        target.save()
+        return Response(self.get_serializer(target).data, status=201 if created else 200)
 
     def perform_update(self, serializer):
         if not self._can_manage():
             raise PermissionDenied("You do not have permission to edit targets.")
-        if "user" in serializer.validated_data:
-            self._check_target_user(serializer.validated_data["user"])
+        instance = serializer.instance
+        self._check_target_user(instance.user)
+        if instance.project_id and not user_can_access_project(self.request.user, instance.project_id):
+            raise PermissionDenied("Cannot update this project target.")
+        for field in ("user", "project", "year", "month"):
+            if field in serializer.validated_data and serializer.validated_data[field] != getattr(instance, field):
+                raise ValidationError({"detail": "Save a separate target for the new month or scope."})
         serializer.save()
 
     def perform_destroy(self, instance):
         if not self._can_manage():
             raise PermissionDenied("You do not have permission to delete targets.")
+        self._check_target_user(instance.user)
+        if instance.project_id and not user_can_access_project(self.request.user, instance.project_id):
+            raise PermissionDenied("Cannot delete this project target.")
         instance.delete()
 
     def list(self, request, *args, **kwargs):
         qs = self.get_queryset()
         data = []
-        for t in qs:
-            month_leads = Lead.objects.filter(
-                bdm=t.user,
-                created_at__year=t.year,
-                created_at__month=t.month,
+        year = _parse_int(request.query_params.get("year"), "year")
+        month = _parse_int(request.query_params.get("month"), "month")
+        rows = list(qs)
+        totals = {}
+        if year and month:
+            counts = Lead.objects.filter(
+                bdm_id__in={t.user_id for t in rows}, created_at__year=year, created_at__month=month,
+            ).values("bdm_id", "project_id").annotate(
+                leads=Count("id"), confirmed=Count("id", filter=Q(status=Lead.Status.ORDER_CONFIRMED)),
             )
-            if t.project_id:
-                month_leads = month_leads.filter(project_id=t.project_id)
-            actual_l = month_leads.count()
-            actual_c = month_leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
+            for group in counts:
+                for scope in {group["project_id"], None}:
+                    pair = totals.setdefault((group["bdm_id"], scope), [0, 0])
+                    pair[0] += group["leads"]
+                    pair[1] += group["confirmed"]
+        for t in rows:
             row = SalesTargetSerializer(t).data
+            if year and month:
+                actual_l, actual_c = totals.get((t.user_id, t.project_id), (0, 0))
+                row.update(year=year, month=month, inherited=(t.year, t.month) != (year, month))
+            else:
+                month_leads = Lead.objects.filter(bdm=t.user, created_at__year=t.year, created_at__month=t.month)
+                if t.project_id:
+                    month_leads = month_leads.filter(project_id=t.project_id)
+                actual_l = month_leads.count()
+                actual_c = month_leads.filter(status=Lead.Status.ORDER_CONFIRMED).count()
             row["actual_leads"] = actual_l
             row["actual_confirmed"] = actual_c
             row["confirmed_pct"] = round(

@@ -41,7 +41,7 @@ export function TargetsPage() {
     enabled: canManage,
   });
   const assignees = useMemo(
-    () => users.filter((u) => ["BDM", "TL"].includes(u.role)),
+    () => users.filter((u) => u.is_active_user !== false && u.role !== "SuperAdmin"),
     [users],
   );
 
@@ -112,7 +112,7 @@ export function TargetsPage() {
             <div>
               <h1 className="text-2xl font-semibold text-slate-900">Sales Targets</h1>
               <p className="mt-1 text-sm text-slate-600">
-                Monthly confirmed-order and lead goals per BDM — progress also shows on Reports.
+                Goals repeat monthly until changed. Progress resets on the first of each month — progress also shows on Reports.
               </p>
             </div>
           </div>
@@ -198,35 +198,36 @@ export function TargetsPage() {
               onChange={(e) => setForm({ ...form, user: e.target.value })}
               className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
             >
-              <option value="">Select BDM / TL</option>
+              <option value="">Select team member</option>
               {assignees.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.first_name || u.username} ({u.role})
                 </option>
               ))}
             </select>
-            <Input
+            <label className="text-xs">Confirmed orders<Input
               type="number"
               min={0}
               placeholder="Confirmed target"
               value={form.target_confirmed}
               onChange={(e) => setForm({ ...form, target_confirmed: e.target.value })}
-            />
-            <Input
+            /></label>
+            <label className="text-xs">Leads<Input
               type="number"
               min={0}
               placeholder="Leads target"
               value={form.target_leads}
               onChange={(e) => setForm({ ...form, target_leads: e.target.value })}
-            />
+            /></label>
             <Button
               className="bg-emerald-600 hover:bg-emerald-700 sm:col-span-2 lg:col-span-1"
-              disabled={!form.user || create.isPending}
+              disabled={!form.user || create.isPending || ![form.target_leads, form.target_confirmed].every(n => /^\d+$/.test(n))}
               onClick={handleCreate}
             >
               {create.isPending ? "Saving…" : "Save target"}
             </Button>
           </div>
+          {(update.error || remove.error) && <p role="alert" className="mt-2 text-rose-600">{(update.error || remove.error)?.message}</p>}
           {create.isError && (
             <p className="mt-2 text-sm text-rose-600">{(create.error as Error).message}</p>
           )}
@@ -246,12 +247,15 @@ export function TargetsPage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {targets.map((t) => (
             <TargetCard
-              key={t.id}
+              key={t.id + "-" + t.year + "-" + t.month}
               target={t}
               canManage={canManage}
-              onUpdate={(data) => update.mutate({ id: t.id, data })}
-              onDelete={() => confirm("Delete this target?") && remove.mutate(t.id)}
-              saving={update.isPending}
+              onUpdate={(data) => t.inherited ? create.mutate({
+                user: t.user, project: t.project, month: t.month, year: t.year,
+                target_confirmed: t.target_confirmed, target_leads: t.target_leads, ...data,
+              }) : update.mutate({ id: t.id, data })}
+              onDelete={() => confirm("Remove this monthly override? Earlier goals may apply again.") && remove.mutate(t.id)}
+              saving={update.isPending || create.isPending}
             />
           ))}
         </div>
@@ -287,7 +291,8 @@ function TargetCard({
             {target.project_name ? ` · ${target.project_name}` : " · Org-wide"}
           </p>
         </div>
-        {canManage && (
+        {target.inherited && <span className="text-xs font-semibold text-indigo-600">Carried forward</span>}
+        {canManage && !target.inherited && (
           <button type="button" onClick={onDelete} className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50" title="Delete">
             <Trash2 className="h-4 w-4" />
           </button>
@@ -310,31 +315,14 @@ function TargetCard({
       />
 
       {canManage && (
-        <div className="mt-1 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
-          <Input
-            type="number"
-            min={0}
-            value={confirmed}
-            onChange={(e) => setConfirmed(e.target.value)}
-            onBlur={() => {
-              const n = Number(confirmed);
-              if (n !== target.target_confirmed) onUpdate({ target_confirmed: n });
-            }}
-            disabled={saving}
-          />
-          <Input
-            type="number"
-            min={0}
-            value={leads}
-            onChange={(e) => setLeads(e.target.value)}
-            onBlur={() => {
-              const n = Number(leads);
-              if (n !== target.target_leads) onUpdate({ target_leads: n });
-            }}
-            disabled={saving}
-          />
-          <p className="col-span-2 text-[10px] text-slate-400">Edit numbers and blur to save</p>
-        </div>
+        <form className="mt-1 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs" onSubmit={e => {
+          e.preventDefault();
+          onUpdate({ target_confirmed: Number(confirmed), target_leads: Number(leads) });
+        }}>
+          <label>Confirmed orders<Input type="number" required min={0} value={confirmed} onChange={e => setConfirmed(e.target.value)} /></label>
+          <label>Leads<Input type="number" required min={0} value={leads} onChange={e => setLeads(e.target.value)} /></label>
+          <Button type="submit" className="col-span-2" disabled={saving || (Number(confirmed) === target.target_confirmed && Number(leads) === target.target_leads)}>Save monthly target</Button>
+        </form>
       )}
     </Card>
   );

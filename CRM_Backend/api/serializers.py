@@ -1069,6 +1069,7 @@ class SalesTargetSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SalesTarget
+        validators = []  # Monthly upsert is serialized on the user row.
         fields = [
             "id", "user", "user_name", "project", "project_name",
             "year", "month", "target_confirmed", "target_leads",
@@ -1084,6 +1085,11 @@ class SalesTargetSerializer(serializers.ModelSerializer):
         if not obj.created_by_id:
             return None
         return obj.created_by.get_full_name() or obj.created_by.username
+
+    def validate_year(self, value):
+        if not 1 <= value <= 9999:
+            raise serializers.ValidationError("Invalid year.")
+        return value
 
     def validate_month(self, value):
         if value < 1 or value > 12:

@@ -1059,6 +1059,7 @@ export type BdmStatRow = {
   leads_pct?: number | null;
 };
 export type SalesTarget = {
+  inherited?: boolean;
   id: number;
   user: number;
   user_name: string;

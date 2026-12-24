@@ -1,5 +1,6 @@
 "use client";
 
+import { MonthlyTarget } from "./monthly-target";
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { api, type CreateUserData, type CrmUser, type OrgRole, type UpdateUserData } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -463,6 +464,8 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
                 </td>
                 <td className="px-5 py-3">
                   <div className="flex gap-2">
+                    {(me?.role === "Admin" || me?.allowed_pages?.includes("team-manage")) &&
+                      <MonthlyTarget id={u.id} name={[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username} />}
                     <button type="button" onClick={() => openEdit(u)} className="rounded-lg p-1.5 hover:bg-slate-100">
                       <Pencil className="h-4 w-4 text-slate-500" />
                     </button>

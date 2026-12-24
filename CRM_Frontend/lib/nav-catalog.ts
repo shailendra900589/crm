@@ -47,6 +47,7 @@ export type NavEntry = {
 export const ADMIN_NAV: NavEntry[] = [
   { pageKey: "admin", href: "/admin", icon: Shield, labels: { default: "Org Dashboard" } },
   { pageKey: "admin.projects", href: "/admin/projects", icon: FolderKanban, labels: { default: "Projects" } },
+  { pageKey: "targets", href: "/targets", icon: Crosshair, labels: { default: "Monthly targets" } },
   { pageKey: "admin.users", href: "/admin/users", icon: UserCog, labels: { default: "Users" } },
   { pageKey: "admin.forms", href: "/admin/forms", icon: FileText, labels: { default: "Form Builder" } },
   { pageKey: "admin.permissions", href: "/admin/permissions", icon: KeyRound, labels: { default: "Roles" } },
