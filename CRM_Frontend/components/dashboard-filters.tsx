@@ -33,6 +33,7 @@ export function DashboardFilters({
   allowAllProjects = false,
   className,
   compact = false,
+  toolbar = false,
 }: {
   filters: AdminFilters;
   onChange: (filters: AdminFilters) => void;
@@ -51,6 +52,7 @@ export function DashboardFilters({
   allowAllProjects?: boolean;
   className?: string;
   compact?: boolean;
+  toolbar?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const filterPanelId = useId();
@@ -118,9 +120,9 @@ export function DashboardFilters({
     : (projects || []);
 
   return (
-    <div className={cn("rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900", className)}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+    <div className={cn(toolbar ? "flex flex-wrap items-center gap-3" : "rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900", className)}>
+      <div className={toolbar ? "contents" : "mb-3 flex flex-wrap items-center justify-between gap-2"}>
+        {!toolbar && <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-500/15">
             <Filter className="h-4 w-4 text-indigo-600 dark:text-indigo-300" />
           </div>
@@ -137,9 +139,9 @@ export function DashboardFilters({
               {activeCount} active
             </span>
           )}
-        </div>
+        </div>}
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={cn("flex flex-wrap items-center gap-1.5", toolbar && "order-2 sm:ml-auto")}>
           {DATE_PRESETS.map((p) => (
             <button
               key={p.key}
@@ -163,8 +165,9 @@ export function DashboardFilters({
         </div>
       </div>
 
-      <div className={cn("grid gap-3", compact ? "items-end sm:grid-cols-[minmax(0,20rem)_auto] sm:justify-start" : "sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5")}>
+      <div className={cn(toolbar ? "contents" : "grid gap-3", !toolbar && (compact ? "items-end sm:grid-cols-[minmax(0,20rem)_auto] sm:justify-start" : "sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5"))}>
         <FilterSelect
+          inline={toolbar}
           label="Project"
           value={filters.project || ""}
           onChange={(v) => set({ project: v })}
@@ -173,13 +176,13 @@ export function DashboardFilters({
           placeholder={allowAllProjects ? undefined : "Select project"}
         />
         {compact && (
-          <Button type="button" variant="outline" className="h-11 gap-2" onClick={() => setExpanded((open) => !open)}
+          <Button type="button" variant="outline" className={cn("h-11 gap-2", toolbar && "order-1 h-10 border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700")} onClick={() => setExpanded((open) => !open)}
             aria-expanded={expanded} aria-controls={filterPanelId}>
             {expanded ? "Fewer filters" : "More filters"} <ChevronDown className={cn("h-4 w-4", expanded && "rotate-180")} />
           </Button>
         )}
         <div id={filterPanelId} hidden={compact && !expanded}
-          className={cn(compact ? "sm:col-span-full" : "contents", compact && !expanded && "hidden")}>
+          className={cn(toolbar ? "order-3 w-full border-t border-slate-700 pt-3" : compact ? "sm:col-span-full" : "contents", compact && !expanded && "hidden")}>
           <div className={cn(compact ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5" : "contents")}>
         {showTeam && (
           <FilterSelect
@@ -272,6 +275,7 @@ export function DashboardFilters({
 }
 
 function FilterSelect({
+  inline = false,
   label,
   value,
   onChange,
@@ -280,6 +284,7 @@ function FilterSelect({
   disabled,
   placeholder,
 }: {
+  inline?: boolean;
   label: string;
   value: string;
   onChange: (v: string) => void;
@@ -289,12 +294,12 @@ function FilterSelect({
   placeholder?: string;
 }) {
   return (
-    <div>
-      <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</label>
+    <div className={inline ? "min-w-0 w-full sm:w-60 lg:w-72" : undefined}>
+      {!inline && <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</label>}
       <select
         aria-label={label}
         disabled={disabled}
-        className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-indigo-900/40 dark:disabled:bg-slate-800"
+        className={inline ? "h-10 w-full rounded-xl border border-slate-600 bg-slate-950 px-3 text-sm font-medium text-slate-100 focus:border-sky-400" : "h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-indigo-900/40 dark:disabled:bg-slate-800"}
         value={value}
         onChange={(e) => {
           const v = e.target.value;

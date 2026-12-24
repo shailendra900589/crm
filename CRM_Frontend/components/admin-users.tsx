@@ -338,7 +338,7 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   const projectName = (id: number) => projects.find((p) => p.id === id)?.name || `#${id}`;
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-5">
+    <div className="w-full min-w-0 space-y-5">
       <section className="rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">

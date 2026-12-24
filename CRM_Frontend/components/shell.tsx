@@ -37,32 +37,25 @@ const ROLE_THEME: Record<
   Role,
   {
     brand: string;
-    eyebrow: string;
   }
 > = {
   SuperAdmin: {
     brand: "Super Admin",
-    eyebrow: "Platform",
   },
   Admin: {
     brand: "Admin Console",
-    eyebrow: "Organization",
   },
   Manager: {
     brand: "Manager Hub",
-    eyebrow: "Team leadership",
   },
   TL: {
     brand: "Team Lead Desk",
-    eyebrow: "Squad ops",
   },
   BDM: {
     brand: "Field Workdesk",
-    eyebrow: "Sales CRM",
   },
   Ops: {
     brand: "Office Ops",
-    eyebrow: "Verification",
   },
 };
 
@@ -204,7 +197,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     visits: "Visits",
     team: role === "TL" ? "Squad" : "Teams",
     "team-members": "Team Members",
-    admin: "Org Dashboard",
+    admin: "Organization dashboard",
     organizations: "Platform",
     forms: "Form Builder",
     permissions: "Roles",
@@ -323,7 +316,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <main className={cn("min-w-0 flex-1 transition-[margin] duration-200 motion-reduce:transition-none", expanded ? "lg:ml-64" : "lg:ml-[76px]")}>
           <header
             className={cn(
-              "sticky top-0 z-10 border-b px-4 py-4 shadow-sm backdrop-blur-md sm:px-6 sm:py-5 lg:px-8",
+              "sticky top-0 z-10 border-b px-4 py-3.5 shadow-sm backdrop-blur-md sm:px-5 lg:px-6",
               isAdminSurface
                 ? "border-slate-800 bg-slate-950/90"
                 : "border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-900/80",
@@ -340,17 +333,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
                 </button>
                 <div className="min-w-0 shrink">
-                  <p
-                    className={cn(
-                      "text-[11px] font-semibold uppercase tracking-[0.15em]",
-                      isAdminSurface ? "text-sky-400/80" : "text-slate-400",
-                    )}
-                  >
-                    {themeCfg.eyebrow}
-                  </p>
                   <h1
                     className={cn(
-                      "truncate text-xl font-bold tracking-tight sm:text-2xl",
+                      "truncate text-lg font-bold tracking-tight sm:text-xl",
                       isAdminSurface ? "text-white" : "text-slate-900 dark:text-slate-50",
                     )}
                   >
@@ -392,7 +377,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           </header>
-          <div className={cn("mx-auto max-w-[1200px] p-4 sm:p-5 lg:p-6")}>{children}</div>
+          <div className="w-full min-w-0 p-4 sm:px-5 lg:px-6">{children}</div>
         </main>
       </div>
     </LiveSyncProvider>

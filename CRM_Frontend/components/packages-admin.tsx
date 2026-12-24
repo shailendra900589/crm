@@ -124,7 +124,7 @@ export function PackagesAdminView() {
   }
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <div className="rounded-xl border border-slate-200 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 p-4 text-white sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>

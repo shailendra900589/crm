@@ -202,7 +202,7 @@ export function AdminRolesPage() {
   const showRole: OrgRole | null = mode === "create" ? null : selected;
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <section className="rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">

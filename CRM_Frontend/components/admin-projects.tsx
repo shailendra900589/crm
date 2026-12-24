@@ -70,7 +70,7 @@ export function AdminProjectsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-5">
+    <div className="w-full min-w-0 space-y-5">
       <Link
         href="/admin"
         className="inline-flex items-center gap-2 text-sm font-medium text-sky-600 hover:text-sky-500 dark:text-sky-300"

@@ -1,11 +1,9 @@
 "use client";
 
-import { DashboardAction, DashboardHeading, DashboardSections } from "@/components/dashboard-layout";
 import { DashboardFilters, FilterSummaryBanner } from "@/components/dashboard-filters";
 import { IndiaSubmissionMap } from "@/components/india-submission-map";
 import { Badge, Button, Skeleton } from "@/components/ui";
 import { api, type AdminFilters, type LeadVisit } from "@/lib/api";
-import { canAccessPage } from "@/lib/nav-catalog";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -53,7 +51,6 @@ const STATUS_LABELS: Record<string, string> = {
 const COLORS = ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"];
 
 export function AdminPanel() {
-  const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
   const [filters, setFilters] = useState<AdminFilters>({});
   const [drillManager, setDrillManager] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -153,25 +150,7 @@ export function AdminPanel() {
   const pendingVerifications = stats?.pending_verifications || [];
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-4">
-      <DashboardHeading
-        context={scopeLabel}
-        title="Organization dashboard"
-        description="Review project performance, team activity and pending work across your organization."
-        actions={<>
-          {canAccessPage("Admin", "admin.projects", me?.allowed_pages) && (<DashboardAction href="/admin/projects" primary>Projects</DashboardAction>)}
-          {canAccessPage("Admin", "admin.users", me?.allowed_pages) && (<DashboardAction href="/admin/users">Users</DashboardAction>)}
-          {canAccessPage("Admin", "admin.forms", me?.allowed_pages) && (<DashboardAction href="/admin/forms">Forms</DashboardAction>)}
-        </>}
-      />
-      {drillManager === null && <DashboardSections dark sections={[
-        { id: "org-filters", label: "Filters & exports" },
-        { id: "org-performance", label: "Performance" },
-        { id: "org-managers", label: "Managers" },
-        { id: "org-map", label: "India map" },
-        { id: "org-activity", label: "Activity" },
-      ]} />}
-
+    <div className="w-full min-w-0 space-y-4">
       {drillManager !== null ? (
         <section className="rounded-2xl border border-slate-700 bg-slate-900 p-5">
           <button
@@ -199,11 +178,16 @@ export function AdminPanel() {
         </section>
       ) : (
         <>
-          <section id="org-filters" className="scroll-mt-24 rounded-xl border border-slate-700 bg-slate-900/80 p-3.5 sm:p-4">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-slate-100">Filters and exports</h2>
-              </div>
+          <section id="org-filters" aria-label="Dashboard controls" className="rounded-2xl border border-slate-700/80 bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/70 px-3 py-2.5 sm:px-4">
+              <nav aria-label="Dashboard sections" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] font-semibold text-slate-300 sm:gap-x-6">
+                {[
+                  ["org-performance", "Performance"], ["org-managers", "Managers"],
+                  ["org-map", "India map"], ["org-activity", "Activity"],
+                ].map(([id, label]) => (
+                  <a key={id} href={`#${id}`} className="py-1 transition hover:text-sky-300 focus-visible:text-sky-300">{label}</a>
+                ))}
+              </nav>
               <div className="flex flex-wrap gap-1.5">
                 {(["xlsx", "csv"] as const).map((format) => (
                   <Button key={format}
@@ -271,13 +255,14 @@ export function AdminPanel() {
 
             <DashboardFilters
               compact
+              toolbar
               filters={filters}
               onChange={setFilters}
               allowAllProjects
               showTeam
               showBdm
               showStatus
-              className="border-slate-700 bg-slate-950 shadow-none"
+              className="px-3 py-3 sm:px-4"
               projects={(projects || []).filter((p) => p.is_active).map((p) => ({ id: p.id, name: p.name }))}
               products={(products || []).map((p) => ({ id: p.id, name: p.name, extra: p.project_name }))}
               companies={(companies || []).map((c) => ({ id: c.id, name: c.name, extra: c.city }))}
@@ -285,7 +270,7 @@ export function AdminPanel() {
               teams={teamOptions}
               bdms={bdmOptions}
             />
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 empty:hidden px-4 pb-3">
               <FilterSummaryBanner summary={stats?.filter_summary} />
               {digestMsg && <p className="text-sm text-slate-400">{digestMsg}</p>}
             </div>
@@ -300,29 +285,29 @@ export function AdminPanel() {
             </div>
           )}
 
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_clamp(18rem,23vw,25rem)]">
             <div className="min-w-0 space-y-4">
               {/* KPI grid */}
               <div id="org-performance" className="scroll-mt-24">
-              <Panel title={`${scopeLabel} metrics`} subtitle="Live KPIs for the selected org scope">
+              <Panel title="Performance" action={<span className="max-w-[60%] truncate text-xs font-medium text-slate-400">{scopeLabel}</span>}>
                 {statsLoading && !stats ? (
-                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
-                    {Array.from({ length: 8 }).map((_, i) => (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5">
+                    {Array.from({ length: 10 }).map((_, i) => (
                       <Skeleton key={i} className="h-16 rounded-lg bg-slate-800" />
                     ))}
                   </div>
                 ) : (
-                  <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
-                    <MetricBox href="/admin/projects" icon={Building2} label="Projects" value={stats?.total_projects ?? 0} />
-                    <MetricBox href="/admin/users" icon={UserCog} label="Managers" value={managers?.length ?? 0} />
-                    <MetricBox href="/admin/users" icon={Users} label="BDMs" value={stats?.total_bdm ?? 0} />
-                    <MetricBox href="/leads" icon={Factory} label="Companies" value={stats?.total_companies ?? 0} />
-                    <MetricBox href="/admin/projects" icon={FolderKanban} label="Products" value={stats?.total_products ?? 0} />
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5">
                     <MetricBox href="/leads" icon={Users} label="Total leads" value={stats?.total_leads ?? 0} />
                     <MetricBox href="/leads?status=order_confirmed" icon={CheckCircle2} label="Confirmed" value={stats?.orders_confirmed ?? 0} tone="emerald" />
                     <MetricBox icon={TrendingUp} label="Conversion" value={`${stats?.conversion_rate ?? 0}%`} tone="sky" />
                     <MetricBox href="/follow-ups" icon={CalendarClock} label="Follow-ups today" value={stats?.follow_ups_due_today ?? 0} tone="amber" />
                     <MetricBox href="/leads?overdue=1" icon={ClipboardList} label="Overdue" value={stats?.overdue_follow_ups ?? 0} tone="rose" />
+                    <MetricBox href="/admin/projects" icon={Building2} label="Projects" value={stats?.total_projects ?? 0} />
+                    <MetricBox href="/admin/users" icon={UserCog} label="Managers" value={managers?.length ?? 0} />
+                    <MetricBox href="/admin/users" icon={Users} label="BDMs" value={stats?.total_bdm ?? 0} />
+                    <MetricBox href="/leads" icon={Factory} label="Companies" value={stats?.total_companies ?? 0} />
+                    <MetricBox href="/admin/projects" icon={FolderKanban} label="Products" value={stats?.total_products ?? 0} />
                     {(stats?.money_metrics?.metrics || []).map((m) => (
                       <MetricBox
                         key={m.role}
@@ -339,9 +324,9 @@ export function AdminPanel() {
 
               {/* Managers */}
               <div id="org-managers" className="scroll-mt-24">
-              <Panel title="Managers" subtitle="Drill into team performance" action={<Link href="/admin/users" className="text-xs font-semibold text-sky-300 hover:underline">Manage users</Link>}>
+              <Panel title="Managers" action={<Link href="/admin/users" className="text-xs font-semibold text-sky-300 hover:underline">Manage users</Link>}>
                 {(managers || []).length ? (
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
                     {managers!.map((m) => (
                       <button
                         key={m.id}
@@ -402,7 +387,7 @@ export function AdminPanel() {
                 )}
 
                 {!!disposition.length && (
-                  <Panel title="Disposition" subtitle="Lead status mix" action={<Link href="/pipeline" className="text-xs font-semibold text-sky-300 hover:underline">Pipeline</Link>}>
+                  <Panel title="Disposition" action={<Link href="/pipeline" className="text-xs font-semibold text-sky-300 hover:underline">Pipeline</Link>}>
                     <ResponsiveContainer width="100%" height={200}>
                       <PieChart>
                         <Pie data={disposition} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={44} outerRadius={70} paddingAngle={3}>
@@ -493,7 +478,7 @@ export function AdminPanel() {
             </div>
 
             {/* Fixed-width activity rail — never stretches full screen */}
-            <aside id="org-activity" className="space-y-3 scroll-mt-24 lg:sticky lg:top-24" aria-label="Organization activity">
+            <aside id="org-activity" className="space-y-3 scroll-mt-24 xl:sticky xl:top-20" aria-label="Organization activity">
               <Link
                 href="/visits"
                 className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900 p-3 transition hover:border-sky-500/40 hover:bg-slate-900/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
@@ -666,13 +651,13 @@ function MetricBox({
         <span className={cn("flex h-6 w-6 items-center justify-center rounded-md", tones[tone])}>
           <Icon className="h-3.5 w-3.5" />
         </span>
-        <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+        <p className="truncate text-xs font-medium text-slate-300">{label}</p>
       </div>
-      <p className="mt-1.5 text-xl font-bold tabular-nums text-slate-50">{value}</p>
+      <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-50">{value}</p>
     </>
   );
   const cls =
-    "rounded-lg border border-slate-700 bg-slate-950/70 p-2.5 transition hover:border-sky-500/40 hover:bg-slate-950";
+    "min-w-0 rounded-xl border border-slate-700/60 bg-slate-950/50 p-3 transition hover:border-sky-500/40 hover:bg-slate-950";
   if (href) {
     return (
       <Link href={href} className={cn(cls, "block")}>

@@ -341,7 +341,7 @@ export function OrganizationsAdminView() {
   const s: PlatformSummary | undefined = summary;
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <DashboardHeading
         context="Super Admin"
         title="Platform dashboard"

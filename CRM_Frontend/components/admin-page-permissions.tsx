@@ -113,7 +113,7 @@ export function AdminPagePermissions() {
   }
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <section className="rounded-xl border border-slate-700/80 bg-[linear-gradient(135deg,#0f172a_0%,#1e293b_55%,#0f172a_100%)] p-4 sm:p-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div>

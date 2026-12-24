@@ -336,7 +336,7 @@ export function DashboardView() {
   }));
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <DashboardHeading
         context={<>{currentProject?.name || "Project dashboard"}{pulse ? " · Live update" : ""}</>}
         title={isManager ? "Manager dashboard" : isTL ? "Team lead dashboard" : isBdm ? "My dashboard" : "Operations dashboard"}
