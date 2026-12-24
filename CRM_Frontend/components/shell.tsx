@@ -209,6 +209,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   /** Admin uses org filters on the dashboard — no forced project chip in the chrome */
   const showProjectSwitcher = role !== "Admin" && role !== "SuperAdmin";
+  const usersPage = pathname === "/admin/users";
   const isAdminSurface = (role === "Admin" || role === "SuperAdmin") && pathname.startsWith("/admin");
 
   if (embedMode) {
@@ -322,7 +323,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 : "border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-900/80",
             )}
           >
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:grid-cols-[minmax(0,max-content)_minmax(0,1fr)_auto]">
+            <div className={cn(
+              "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:grid-cols-[minmax(0,max-content)_minmax(0,1fr)_auto]",
+              usersPage && "lg:grid-cols-[auto_minmax(0,1fr)_auto_auto]",
+            )}>
               <div className="flex min-w-0 items-center gap-3">
                 <button
                   type="button"
@@ -346,7 +350,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1">
                 <GlobalSearch />
               </div>
-              <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-2 sm:col-start-3 sm:gap-3">
+              {usersPage && (
+                <div id="user-directory-summary" className="col-span-full row-start-3 min-w-0 empty:hidden sm:row-start-2 lg:col-span-1 lg:col-start-3 lg:row-start-1" />
+              )}
+              <div className={cn("col-start-2 row-start-1 flex shrink-0 items-center gap-2 sm:col-start-3 sm:gap-3", usersPage && "lg:col-start-4")}>
                 <button
                   type="button"
                   aria-label="Toggle theme"

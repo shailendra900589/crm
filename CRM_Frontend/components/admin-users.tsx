@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Crosshair, Eye, EyeOff, Mail, Pencil, Plus, Search, Shield, UserCog, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const ROLES: CrmUser["role"][] = ["Admin", "Manager", "TL", "BDM", "Ops"];
 const ROLE_RANK: Record<string, number> = { Admin: 0, Manager: 1, TL: 2, BDM: 3, Ops: 3 };
@@ -119,6 +120,10 @@ function pageOf<T>(items: T[], requested: number, go: (page: number) => void) {
 
 export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
   const isTeam = scope === "team";
+  const [summaryHost, setSummaryHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isTeam) setSummaryHost(document.getElementById("user-directory-summary"));
+  }, [isTeam]);
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: api.me });
   const drawer = useRef<HTMLDialogElement>(null);
@@ -339,6 +344,7 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
 
   return (
     <div className="w-full min-w-0 space-y-5">
+      {isTeam ? (
       <section className="rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm dark:border-slate-700 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
@@ -347,23 +353,36 @@ export function AdminUsersPage({ scope = "org" }: { scope?: "org" | "team" }) {
             </div>
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                {isTeam ? "My team members" : "Company users"}
+                My team members
               </h2>
               <p className="mt-1 max-w-xl text-sm text-slate-500 dark:text-slate-400">
-                {isTeam
-                  ? "Add, update and deactivate people in your reporting line. Everyone you add reports to you or someone in your team."
-                  : "Manage Admin, Manager, TL, BDM and Ops for your organization. Platform Super Admin is never listed here."}
+                Add, update and deactivate people in your reporting line. Everyone you add reports to you or someone in your team.
               </p>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label={isTeam ? "Team size" : "Total"} value={stats.total} />
+            <Stat label="Team size" value={stats.total} />
             <Stat label="Active" value={stats.active} accent="text-emerald-600" />
-            <Stat label={isTeam ? "TLs" : "Managers"} value={isTeam ? orgUsers.filter((u) => u.role === "TL").length : stats.managers} />
+            <Stat label="TLs" value={orgUsers.filter((u) => u.role === "TL").length} />
             <Stat label="BDMs" value={stats.bdms} accent="text-indigo-600" />
           </div>
         </div>
       </section>
+      ) : summaryHost && createPortal(
+        <dl aria-label="User statistics" className="grid grid-cols-4 divide-x divide-slate-700 rounded-xl border border-slate-700 bg-slate-900 py-1.5 lg:w-[320px] xl:w-[376px]">
+          {[
+            { label: "Total", value: stats.total, color: "text-white" },
+            { label: "Active", value: stats.active, color: "text-emerald-400" },
+            { label: "Managers", value: stats.managers, color: "text-white" },
+            { label: "BDMs", value: stats.bdms, color: "text-indigo-300" },
+          ].map(({ label, value, color }) => (
+            <div key={label} className="flex flex-col-reverse items-center gap-0.5">
+              <dt className="text-[10px] font-medium leading-3 text-slate-300">{label}</dt>
+              <dd className={cn("text-base font-bold leading-5 tabular-nums", color)}>{isLoading || failed ? "–" : value}</dd>
+            </div>
+          ))}
+        </dl>, summaryHost
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
